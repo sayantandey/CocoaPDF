@@ -14,14 +14,14 @@ class PyPIUvPublisherCheckTests(unittest.TestCase):
 		# uv's human-readable banner may append build and target metadata. The
 		# installed wheel metadata is the stable authority for the exact pin.
 		self.assertIn('actual = importlib.metadata.version("uv")', workflow)
-		self.assertIn('expected = "0.12.0"', workflow)
+		self.assertIn('expected = "0.13.4"', workflow)
 		self.assertIn('Path(sysconfig.get_path("scripts")) / "uv"', workflow)
 		self.assertIn('"${publisher}" publish --help >/dev/null', workflow)
 		self.assertIn("UV_PUBLISHER", workflow)
 		self.assertIn('publish --dry-run "${publish_args[@]}"', workflow)
 		self.assertNotIn('uv_version="$(uv -V)"', workflow)
-		self.assertNotIn('[[ "${uv_version}" == "uv 0.12.0" ]]', workflow)
-		self.assertNotIn('[[ "$(uv --version)" == "uv 0.12.0" ]]', workflow)
+		self.assertNotIn('[[ "${uv_version}" == "uv 0.13.4" ]]', workflow)
+		self.assertNotIn('[[ "$(uv --version)" == "uv 0.13.4" ]]', workflow)
 
 
 if __name__ == "__main__":

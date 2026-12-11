@@ -5,6 +5,8 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 
 _CMAP_RANGE_EXPANSION_LIMIT = 65536
+_CMAP_FORMATTED_HEX = re.compile(r"<([0-9A-Fa-f]*[\x00\t\n\f\r ][0-9A-Fa-f\x00\t\n\f\r ]*)>")
+_CMAP_HEX_WHITESPACE = str.maketrans("", "", "\x00\t\n\f\r ")
 
 
 class CMapMapping(dict):
@@ -54,18 +56,31 @@ def decode_font(font: Any, data: bytes) -> List[Tuple[bytes, str, float]]:
 	if font.composite:
 		encoding = str(getattr(font, "encoding", "")).lstrip("/")
 		identity = encoding in ("Identity-H", "Identity-V")
-		unicode_predefined = bool(re.fullmatch(r"Uni(?:JIS|KS|GB|CNS)-(?:UTF16|UCS2)-[HV]", encoding))
+		mapping = font.to_unicode
+		unicode_predefined = not mapping and bool(
+			re.fullmatch(r"Uni(?:JIS|KS|GB|CNS)-(?:UTF16|UCS2)-[HV]", encoding)
+		)
+		code_spaces: Dict[int, List[Tuple[bytes, bytes]]] = {}
+		for low, high in getattr(mapping, "code_space_ranges", ()):
+			code_spaces.setdefault(len(low), []).append((low, high))
+		ordered_spaces = sorted(code_spaces.items())
+		mapped_widths: Optional[List[int]] = None
 		index = 0
 		while index < len(data):
-			if unicode_predefined and not font.to_unicode:
+			if unicode_predefined:
 				code, text = _next_predefined_unicode_code(data, index, encoding)
 			else:
-				code = _next_composite_code(data, index, font.to_unicode, identity)
-				text = font.to_unicode.get(code) if code else None
+				code = _next_codespace_code(data, index, ordered_spaces)
+				if not code:
+					# A matching codespace needs no scan of the Unicode map.
+					if mapped_widths is None:
+						mapped_widths = sorted({len(key) for key in mapping if key}, reverse=True)
+					code = _next_mapped_code(data, index, mapping, mapped_widths, identity)
+				text = mapping.get(code)
 			if not code:
 				break
 			index += len(code)
-			cid = int.from_bytes(code, "big") if code else 0
+			cid = int.from_bytes(code, "big")
 			if text is None:
 				text = ""
 			out.append(
@@ -111,17 +126,23 @@ def _next_predefined_unicode_code(data: bytes, index: int, encoding: str) -> Tup
 		return code, "\ufffd"
 
 
-def _next_composite_code(data: bytes, index: int, mapping: Dict[bytes, str], identity: bool) -> bytes:
-	ranges = list(getattr(mapping, "code_space_ranges", []))
-	if ranges:
-		for width in sorted({len(low) for low, _high in ranges}):
-			candidate = data[index : index + width]
-			if len(candidate) != width:
-				continue
-			if any(len(low) == width and low <= candidate <= high for low, high in ranges):
+def _next_codespace_code(
+	data: bytes, index: int, code_spaces: List[Tuple[int, List[Tuple[bytes, bytes]]]]
+) -> bytes:
+	for width, ranges in code_spaces:
+		candidate = data[index : index + width]
+		if len(candidate) != width:
+			continue
+		for low, high in ranges:
+			if low <= candidate <= high:
 				return candidate
-	mapped_lengths = sorted({len(code) for code in mapping if code}, reverse=True)
-	for width in mapped_lengths:
+	return b""
+
+
+def _next_mapped_code(
+	data: bytes, index: int, mapping: Dict[bytes, str], mapped_widths: List[int], identity: bool
+) -> bytes:
+	for width in mapped_widths:
 		candidate = data[index : index + width]
 		if len(candidate) == width and candidate in mapping:
 			return candidate
@@ -130,7 +151,16 @@ def _next_composite_code(data: bytes, index: int, mapping: Dict[bytes, str], ide
 
 
 def _hex_pairs(body: str) -> Iterable[Tuple[str, str]]:
-	return re.findall(r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>", body)
+	return re.findall(r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>", _cmap_mapping_body(body))
+
+
+def _cmap_mapping_body(body: str) -> str:
+	# CMap mapping operands are hex strings or arrays of hex strings.
+	# Comments and whitespace inside a hex string carry no mapping data.
+	clean = re.sub(r"%[^\r\n]*", " ", body)
+	return _CMAP_FORMATTED_HEX.sub(
+		lambda match: "<" + match[1].translate(_CMAP_HEX_WHITESPACE) + ">", clean
+	)
 
 
 def parse_encoding_differences(encoding: Any) -> Dict[int, str]:
@@ -184,11 +214,11 @@ def parse_tounicode(data: bytes) -> CMapMapping:
 			except ValueError:
 				continue
 	for block in re.finditer(r"beginbfchar(.*?)endbfchar", text, re.S):
-		for source, destination in re.findall(
-			r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>",
-			block.group(1),
-		):
-			out[bytes.fromhex(source)] = _utf16_hex(destination)
+		for source, destination in _hex_pairs(block.group(1)):
+			try:
+				out[bytes.fromhex(source)] = _utf16_hex(destination)
+			except ValueError:
+				continue
 	for block in re.finditer(r"beginbfrange(.*?)endbfrange", text, re.S):
 		for kind, low, high, destinations in _bfrange_entries(block.group(1)):
 			bounds = _bfrange_bounds(low, high)
@@ -231,7 +261,7 @@ def _bfrange_entries(
 	array, the cursor consumes the whole bracketed value or the remainder of the
 	block, so destination tokens are never promoted to source codes.
 	"""
-	clean = re.sub(r"%[^\r\n]*", " ", body)
+	clean = _cmap_mapping_body(body)
 	tokens: List[Tuple[str, str]] = []
 	for match in re.finditer(r"<([0-9A-Fa-f]+)>|(\[)|(\])|(\S+)", clean):
 		if match.group(1) is not None:

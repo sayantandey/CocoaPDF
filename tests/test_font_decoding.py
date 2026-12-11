@@ -2,10 +2,46 @@ from __future__ import annotations
 
 import unittest
 
-from cocoapdf.fonts.decoding import parse_tounicode
+from cocoapdf import convert
+from cocoapdf.core import Font
+from cocoapdf.fonts.decoding import CMapMapping, parse_tounicode
+from cocoapdf.synthetic import hex_text_op, make_pdf
 
 
 class ToUnicodeRangeParsingTests(unittest.TestCase):
+	def test_pdf_whitespace_inside_hex_strings_in_all_mapping_forms(self) -> None:
+		mapping = parse_tounicode(
+			b"1 begincodespacerange\n<8 100> <81 FF>\nendcodespacerange\n"
+			b"1 beginbfchar\n<81\t41> % Unicode uppercase A\n<00\n41>\n"
+			b"% <81 F0> <00 40>\nendbfchar\n"
+			b"2 beginbfrange\n<81 42> <81 43> <00\f42>\n"
+			b"<81 44> <81 45> [<00\r44> <00\x0045>]\nendbfrange"
+		)
+
+		self.assertEqual(mapping.code_space_ranges, [(b"\x81\x00", b"\x81\xff")])
+		self.assertEqual(mapping, {b"\x81" + bytes([value]): chr(value) for value in range(65, 70)})
+
+	def test_conversion_preserves_mappings_with_formatted_hex(self) -> None:
+		cmap = (
+			b"/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
+			b"1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
+			b"1 beginbfchar\n<58> <00 43 00 61 00 66 00 E9>\nendbfchar\n"
+			b"endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend"
+		)
+		cmap_stream = b"<< /Length %d >>\nstream\n" % len(cmap) + cmap + b"\nendstream"
+		font = (
+			b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
+			b"/Encoding /WinAnsiEncoding /ToUnicode TOUNICODE 0 R >>"
+		)
+
+		pdf = make_pdf(
+			[hex_text_op(72, 720, b"X", "F5")], extra_fonts={"F5": (font, cmap_stream)}
+		)
+		result = convert(pdf)
+
+		self.assertEqual(result.markdown, "Café\n")
+		self.assertIn("Café", result.html)
+
 	def test_array_destinations_are_not_reinterpreted_as_scalar_range(self) -> None:
 		cmap = b"""
 		1 begincodespacerange
@@ -86,6 +122,24 @@ class ToUnicodeRangeParsingTests(unittest.TestCase):
 		)
 
 		self.assertEqual(mapping, {})
+
+
+class CompositeFontDecodingTests(unittest.TestCase):
+	def test_codespace_takes_priority_and_mapping_fallback_prefers_longest_code(self) -> None:
+		mapping = CMapMapping()
+		mapping.add_codespace(b"\x00", b"\x7f")
+		mapping.update({b"A": "A", b"A\x81": "B", b"\x81": "C", b"\x81@": "D"})
+		font = Font("F5", composite=True, encoding="Identity-H", to_unicode=mapping)
+
+		self.assertEqual(
+			font.decode(b"A\x81@\xff\xff\x81@"),
+			[
+				(b"A", "A", 1000.0),
+				(b"\x81@", "D", 1000.0),
+				(b"\xff\xff", "", 1000.0),
+				(b"\x81@", "D", 1000.0),
+			],
+		)
 
 
 if __name__ == "__main__":

@@ -1,9 +1,6 @@
 [build-system]
-requires = [
-    "setuptools==82.0.1; python_version < '3.10'",
-    "setuptools==84.0.0; python_version >= '3.10'",
-]
-build-backend = "setuptools.build_meta"
+requires = ["flit_core==4.2.0"]
+build-backend = "flit_core.buildapi"
 
 [project]
 name = "cocoapdf"
@@ -57,11 +54,20 @@ Changelog = "https://github.com/sayantandey/CocoaPDF/releases"
 cocoapdf = "cocoapdf.cli:main"
 
 [project.optional-dependencies]
-build = ["pyinstaller==6.21.0"]
+build = [
+    "pyinstaller==6.22.3",
+    "setuptools==84.2.1; python_version >= '3.10'",
+]
 
-[tool.setuptools]
-package-dir = {"" = "src"}
-
-[tool.setuptools.packages.find]
-where = ["src"]
-include = ["cocoapdf", "cocoapdf.*"]
+[tool.flit.sdist]
+include = [
+    "CODE_OF_CONDUCT.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+    "licenses/*.txt",
+    "tests/test*.py",
+    "docs/assets/brand/logo/cocoapdf-mark.svg",
+    "docs/assets/brand/icons/app/cocoapdf-app-icon.ico",
+    "docs/assets/brand/source/cocoapdf-brand-tokens.json",
+    "docs/assets/brand/source/cocoapdf-logo-construction.svg",
+]

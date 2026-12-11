@@ -18,6 +18,9 @@
 *.zip binary
 *.gz binary
 
+# Preserve whitespace in immutable, hash-verified upstream license text.
+licenses/PyInstaller-*.txt text eol=lf whitespace=-trailing-space
+
 # Generated capability outputs are reviewable artifacts, not source-language
 # statistics. Markdown hard breaks intentionally retain two trailing spaces.
 examples/cases/**/full/** linguist-generated=true

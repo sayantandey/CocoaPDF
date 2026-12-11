@@ -91,7 +91,6 @@ class BuildAutomationTests(unittest.TestCase):
 			for name in (
 				"CODE_OF_CONDUCT.md",
 				"CONTRIBUTING.md",
-				"MANIFEST.in",
 				"README.md",
 				"SECURITY.md",
 				"pyproject.toml",
@@ -114,13 +113,13 @@ class BuildAutomationTests(unittest.TestCase):
 				target.parent.mkdir(parents=True, exist_ok=True)
 				shutil.copy2(root / relative, target)
 
-			from setuptools import build_meta
+			from flit_core import buildapi
 
 			previous = Path.cwd()
 			try:
 				os.chdir(source)
-				wheel_name = build_meta.build_wheel(str(artifacts))
-				sdist_name = build_meta.build_sdist(str(artifacts))
+				wheel_name = buildapi.build_wheel(str(artifacts))
+				sdist_name = buildapi.build_sdist(str(artifacts))
 			finally:
 				os.chdir(previous)
 
@@ -160,7 +159,8 @@ class BuildAutomationTests(unittest.TestCase):
 				for requirement in requirements:
 					self.assertRegex(
 						requirement,
-						r";\s*extra\s*==\s*['\"]build['\"]\s*$",
+						r";\s*extra\s*==\s*['\"]build['\"]"
+						r"(?:\s+and\s+\(\s*python_version\s*>=\s*['\"]3\.10['\"]\s*\))?\s*$",
 					)
 
 			with tarfile.open(artifacts / sdist_name, "r:gz") as sdist:
@@ -432,7 +432,7 @@ class BuildAutomationTests(unittest.TestCase):
 			notices,
 		)
 		self.assertIn(
-			"1cda34561015a90b6e1ae31dc89703799adaf13e/COPYING.txt",
+			"ecd7993d65c43b254f4e3f718e36d5b4a70a3ed5/COPYING.txt",
 			notices,
 		)
 
