@@ -9,6 +9,7 @@ import re
 import unicodedata
 import zlib
 from dataclasses import dataclass, field, replace
+from itertools import chain
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
@@ -1870,26 +1871,30 @@ class Converter:
 		self.chars = kept
 		self._mark_low_contrast_text()
 
+		chars_by_page: Dict[int, List[Char]] = {}
+		for ch in kept:
+			chars_by_page.setdefault(ch.page, []).append(ch)
+		links_by_page: Dict[int, List[LinkItem]] = {}
+		for link in self.links:
+			links_by_page.setdefault(link.page, []).append(link)
+
 		# Attach link annotations by char center.
-		for ch in self.chars:
-			cx = (ch.x0 + ch.x1) / 2
-			cy = (ch.y0 + ch.y1) / 2
-			for link in self.links:
-				if link.page != ch.page:
-					continue
-				x0, y0, x1, y1 = link.rect
-				if x0 <= cx <= x1 and y0 <= cy <= y1:
-					ch.link = link.uri or link.dest
-					ch.link_object_ref = link.object_ref
-					break
+		for page, links in links_by_page.items():
+			for ch in chars_by_page.get(page, ()):
+				cx = (ch.x0 + ch.x1) / 2
+				cy = (ch.y0 + ch.y1) / 2
+				for link in links:
+					x0, y0, x1, y1 = link.rect
+					if x0 <= cx <= x1 and y0 <= cy <= y1:
+						ch.link = link.uri or link.dest
+						ch.link_object_ref = link.object_ref
+						break
 
 		# Image links are attached independently from text links.
 		for image in self.images:
 			cx = (image.x0 + image.x1) / 2
 			cy = (image.y0 + image.y1) / 2
-			for link in self.links:
-				if link.page != image.page:
-					continue
+			for link in links_by_page.get(image.page, ()):
 				x0, y0, x1, y1 = link.rect
 				if x0 <= cx <= x1 and y0 <= cy <= y1:
 					image.link = link.uri or link.dest
@@ -1902,9 +1907,9 @@ class Converter:
 				continue
 			y = (seg.y0 + seg.y1) / 2
 			x0, x1 = sorted((seg.x0, seg.x1))
-			for ch in self.chars:
+			for ch in chars_by_page.get(seg.page, ()):
 				cx = (ch.x0 + ch.x1) / 2
-				if ch.page != seg.page or not (x0 <= cx <= x1):
+				if not (x0 <= cx <= x1):
 					continue
 				rel = (y - ch.y0) / max(ch.size, 1.0)
 				if 0.25 <= rel <= 0.65:
@@ -1917,8 +1922,8 @@ class Converter:
 		for fill in self.fills:
 			if not is_highlight_fill(fill):
 				continue
-			for ch in self.chars:
-				if ch.page != fill.page or not ch.text.strip():
+			for ch in chars_by_page.get(fill.page, ()):
+				if not ch.text.strip():
 					continue
 				cx = (ch.x0 + ch.x1) / 2
 				cy = (ch.y0 + ch.y1) / 2
@@ -1926,11 +1931,27 @@ class Converter:
 					ch.highlight = True
 
 	def _mark_low_contrast_text(self) -> None:
+		fills_by_page: Dict[int, List[Fill]] = {}
+		# Keep artifact fills first to preserve paint-order tie breaking.
+		for fill in chain(self._artifact_local_backgrounds, self.fills):
+			fills_by_page.setdefault(fill.page, []).append(fill)
+		paths_by_page: Dict[int, List[PaintedPath]] = {}
+		for path in self.painted_paths:
+			paths_by_page.setdefault(path.page, []).append(path)
+		images_by_page: Dict[int, List[ImageItem]] = {}
+		for image in self.images:
+			images_by_page.setdefault(image.page, []).append(image)
+
 		counts: Dict[int, int] = {}
 		for char in self.chars:
 			if char.invisible or not char.text.strip():
 				continue
-			background = self._painted_background_color(char)
+			background = self._painted_background_color(
+				char,
+				fills_by_page.get(char.page, ()),
+				paths_by_page.get(char.page, ()),
+				images_by_page.get(char.page, ()),
+			)
 			if background is None:
 				continue
 			colors = []
@@ -1949,7 +1970,13 @@ class Converter:
 		for page, count in sorted(counts.items()):
 			self.doc.warn("INVISIBLE_TEXT", "%d low-contrast glyphs" % count, page)
 
-	def _painted_background_color(self, char: Char) -> Optional[Tuple[float, float, float]]:
+	def _painted_background_color(
+		self,
+		char: Char,
+		fills: Sequence[Fill],
+		paths: Sequence[PaintedPath],
+		images: Sequence[ImageItem],
+	) -> Optional[Tuple[float, float, float]]:
 		cx = (char.x0 + char.x1) / 2
 		cy = (char.y0 + char.y1) / 2
 		page_background = self._artifact_page_backgrounds.get(char.page)
@@ -1974,37 +2001,26 @@ class Converter:
 				return (item_order, int(item.seq))
 			return (int(item.seq), 0)
 
-		for fill in self._artifact_local_backgrounds:
+		for fill in fills:
 			if (
-				fill.page == char.page
-				and painted_before_text(fill)
-				and fill.x0 <= cx <= fill.x1
+				fill.x0 <= cx <= fill.x1
 				and fill.y0 <= cy <= fill.y1
+				and painted_before_text(fill)
 			):
 				painted.append((ordering(fill), "fill", fill))
-		for fill in self.fills:
+		for path in paths:
 			if (
-				fill.page == char.page
-				and painted_before_text(fill)
-				and fill.x0 <= cx <= fill.x1
-				and fill.y0 <= cy <= fill.y1
-			):
-				painted.append((ordering(fill), "fill", fill))
-		for path in self.painted_paths:
-			if (
-				path.page == char.page
-				and painted_before_text(path)
-				and path.bbox[0] <= cx <= path.bbox[2]
+				path.bbox[0] <= cx <= path.bbox[2]
 				and path.bbox[1] <= cy <= path.bbox[3]
+				and painted_before_text(path)
 				and painted_path_contains_point(path, cx, cy)
 			):
 				painted.append((ordering(path), "path", path))
-		for image in self.images:
+		for image in images:
 			if (
-				image.page == char.page
-				and painted_before_text(image)
-				and image.x0 <= cx <= image.x1
+				image.x0 <= cx <= image.x1
 				and image.y0 <= cy <= image.y1
+				and painted_before_text(image)
 			):
 				painted.append((ordering(image), "image", image))
 		if not painted:

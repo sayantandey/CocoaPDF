@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import configparser
 import email.parser
 import email.policy
 import hashlib
@@ -17,6 +18,10 @@ from typing import Dict, Optional, Sequence
 
 PROJECT_NAME = "cocoapdf"
 VERSION_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
+BUILD_ONLY_REQUIREMENT = re.compile(
+	r";\s*extra\s*==\s*['\"]build['\"]"
+	r"(?:\s+and\s+\(\s*python_version\s*>=\s*['\"][0-9]+\.[0-9]+['\"]\s*\))?\s*$"
+)
 REQUIRED_LEGAL_FILES = ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.txt")
 
 
@@ -81,7 +86,7 @@ def verify_local(root: Path, dist: Path, version: str) -> Dict[str, object]:
 		_require(bool(requirements), "expected the build-only optional dependency metadata")
 		for requirement in requirements:
 			_require(
-				re.search(r";\s*extra\s*==\s*['\"]build['\"]\s*$", requirement) is not None,
+				BUILD_ONLY_REQUIREMENT.search(requirement) is not None,
 				"wheel contains a non-optional runtime dependency: %s" % requirement,
 			)
 
@@ -95,10 +100,13 @@ def verify_local(root: Path, dist: Path, version: str) -> Dict[str, object]:
 			name for name in wheel.namelist() if name.endswith(".dist-info/entry_points.txt")
 		]
 		_require(len(entry_point_names) == 1, "wheel must contain one entry_points.txt")
-		entry_points = wheel.read(entry_point_names[0]).decode("utf-8")
-		_require("[console_scripts]" in entry_points, "console script group is missing")
+		entry_points = configparser.ConfigParser(interpolation=None)
+		entry_points.optionxform = str
+		entry_points.read_string(wheel.read(entry_point_names[0]).decode("utf-8"))
+		_require(not entry_points.defaults(), "entry points must not use default values")
+		_require(entry_points.has_section("console_scripts"), "console script group is missing")
 		_require(
-			"cocoapdf = cocoapdf.cli:main" in entry_points,
+			entry_points.get("console_scripts", "cocoapdf", fallback=None) == "cocoapdf.cli:main",
 			"cocoapdf console entry point is missing",
 		)
 

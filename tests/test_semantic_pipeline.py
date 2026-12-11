@@ -1772,6 +1772,38 @@ class AdvancedAcroFormTests(unittest.TestCase):
 
 
 class AdvancedNavigationAndNotesTests(unittest.TestCase):
+    def test_outline_disambiguates_repeated_headings_with_destination_position(self) -> None:
+        content = (
+            b"BT /F1 18 Tf 1 0 0 1 72 720 Tm (Example) Tj ET "
+            b"BT /F1 11 Tf 1 0 0 1 72 690 Tm (First section text.) Tj ET "
+            b"BT /F1 18 Tf 1 0 0 1 72 520 Tm (Example) Tj ET "
+            b"BT /F1 11 Tf 1 0 0 1 72 490 Tm (Second section text.) Tj ET"
+        )
+        for destination, expected in (
+            (b"/XYZ 72 520 null", 1),
+            (b"/FitH 520", 1),
+            (b"/Fit", 0),
+            (b"/XYZ 72 100 null", 0),
+        ):
+            with self.subTest(destination=destination):
+                data = one_page_pdf(
+                    content,
+                    catalog_extra=b"/Outlines 6 0 R",
+                    extra_objects=[
+                        b"<< /Type /Outlines /First 7 0 R /Last 7 0 R /Count 1 >>",
+                        b"<< /Title (Example) /Parent 6 0 R /Dest [3 0 R %s] >>"
+                        % destination,
+                    ],
+                )
+                result = convert(data)
+                first, second = semantic_nodes(result, "heading")
+                target = (first, second)[expected]
+                (item,) = semantic_nodes(result, "toc_item")
+                self.assertEqual(item.attrs["target_id"], target.id)
+                self.assertEqual(item.attrs["target_anchor"], target.attrs["anchor"])
+                self.assertIn("](#%s)" % target.attrs["anchor"], result.markdown)
+                self.assertIn('href="#%s"' % target.attrs["anchor"], result.html)
+
     def test_outline_named_destination_resolves_to_heading_anchor(self) -> None:
         content = b"BT /F1 18 Tf 1 0 0 1 72 720 Tm (Introduction) Tj ET"
         data = one_page_pdf(

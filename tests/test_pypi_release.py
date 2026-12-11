@@ -42,9 +42,9 @@ class PyPIWorkflowTests(unittest.TestCase):
 		self.assertNotIn("ACTIONS_ID_TOKEN_REQUEST_TOKEN", workflow)
 		self.assertNotIn("password:", workflow)
 		self.assertNotIn("pypa/gh-action-pypi-publish", workflow)
-		self.assertIn("uv==0.12.0", workflow)
+		self.assertIn("uv==0.13.4", workflow)
 		self.assertIn(
-			"sha256:cbff74f884846d794713670faf8abe10db3bd70c43b01e63223f74eb7d958689",
+			"sha256:05e4332791b4d55b6dde8695b7fa6079b26991519f44760887c5dfbd5ca4fe53",
 			workflow,
 		)
 		self.assertIn("--only-binary=:all:", workflow)
@@ -85,7 +85,6 @@ class PyPIArtifactVerificationTests(unittest.TestCase):
 		for name in (
 			"CODE_OF_CONDUCT.md",
 			"CONTRIBUTING.md",
-			"MANIFEST.in",
 			"README.md",
 			"SECURITY.md",
 			"pyproject.toml",
@@ -110,13 +109,13 @@ class PyPIArtifactVerificationTests(unittest.TestCase):
 			target.parent.mkdir(parents=True, exist_ok=True)
 			shutil.copy2(root / relative, target)
 
-		from setuptools import build_meta
+		from flit_core import buildapi
 
 		previous = Path.cwd()
 		try:
 			os.chdir(source)
-			build_meta.build_wheel(str(artifacts))
-			build_meta.build_sdist(str(artifacts))
+			buildapi.build_wheel(str(artifacts))
+			buildapi.build_sdist(str(artifacts))
 		finally:
 			os.chdir(previous)
 

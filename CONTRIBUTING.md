@@ -29,6 +29,15 @@ evidence, risks, and verification in the pull-request template.
 CocoaPDF uses Python 3.9 or later and has no runtime dependency outside the
 standard library.
 
+The packaging tests use the same build backend as the PyPI release. Install
+the project and test tooling in a virtual environment with
+`python -m pip install 'flit_core==4.2.0' -e .`.
+
+Use the release workflow's Python 3.13.14 for standalone builds with
+`python -m pip install -e '.[build]'`. Python 3.9 can still install and run
+CocoaPDF. On Python 3.9, PyInstaller's optional build dependencies resolve to
+an older setuptools without the current security fixes.
+
 Run the repository gates before submitting:
 
 ```bash

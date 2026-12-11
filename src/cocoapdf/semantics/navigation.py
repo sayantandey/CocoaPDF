@@ -22,6 +22,7 @@ _TOC_ENTRY_SCAN = re.compile(
     r"(\d+|[ivxlcdm]+)(?=\s|$)",
     re.I,
 )
+_MAX_DESTINATION_DISTANCE = 72.0
 
 
 def extract_outline(
@@ -339,6 +340,7 @@ def _best_heading_target(
     title_words = set(normalized.split())
     best: Tuple[float, Optional[SemanticNode]] = (0.0, None)
     candidates = list(_walk(nodes))
+    exact_headings: List[SemanticNode] = []
     exact_paragraphs: List[SemanticNode] = []
     prefix_headings: List[SemanticNode] = []
     for node in candidates:
@@ -346,7 +348,10 @@ def _best_heading_target(
             continue
         candidate = _normalize(_node_text(node))
         if candidate == normalized and node.kind == "heading":
-            return node.id, _ensure_anchor(candidates, node, title)
+            exact_headings.append(node)
+            if destination_y is None:
+                break
+            continue
         if candidate == normalized and node.kind == "paragraph":
             exact_paragraphs.append(node)
             continue
@@ -359,6 +364,23 @@ def _best_heading_target(
             prefix_headings.append(node)
         if score > best[0]:
             best = (score, node)
+    if exact_headings:
+        node = exact_headings[0]
+        if (
+            len(exact_headings) > 1
+            and destination_y is not None
+            and math.isfinite(destination_y)
+        ):
+            distances = [
+                (distance, heading)
+                for heading in exact_headings
+                if (distance := _node_vertical_distance(heading, destination_y)) is not None
+            ]
+            if len(distances) == len(exact_headings):
+                distance, nearest = min(distances, key=lambda match: match[0])
+                if distance <= _MAX_DESTINATION_DISTANCE:
+                    node = nearest
+        return node.id, _ensure_anchor(candidates, node, title)
     destination_target = _destination_disambiguated_target(
         prefix_headings,
         exact_paragraphs,
@@ -452,7 +474,7 @@ def _destination_disambiguated_target(
     # An explicit ordinate is corroborating evidence only near an actual text
     # region.  If both candidates are far away, the destination may describe a
     # viewport rather than the target baseline; retain text-only behavior.
-    if min(heading_distance, paragraph_distance) > 72.0:
+    if min(heading_distance, paragraph_distance) > _MAX_DESTINATION_DISTANCE:
         return None
     # A heading remains the structural prior only for a true geometric tie.
     # Otherwise the explicit destination decides which text occurrence owns

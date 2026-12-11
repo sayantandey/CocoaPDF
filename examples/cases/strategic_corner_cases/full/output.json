@@ -572,8 +572,8 @@
                   962,
                   null
                 ],
-                "target_id": "node-170",
-                "target_anchor": "h2-duplicate-title-sentinel",
+                "target_id": "node-175",
+                "target_anchor": "h2-duplicate-title-sentinel-2",
                 "open": true
               },
               "children": [],
@@ -2238,8 +2238,8 @@
               "text": "H2 Duplicate Title Sentinel",
               "attrs": {
                 "level": 2,
-                "target_id": "node-170",
-                "target_anchor": "h2-duplicate-title-sentinel",
+                "target_id": "node-175",
+                "target_anchor": "h2-duplicate-title-sentinel-2",
                 "page": 2
               },
               "children": [],

@@ -17,7 +17,9 @@ from cocoapdf.core import (
 	Converter,
 	Fill,
 	Font,
+	ImageItem,
 	Line,
+	LinkItem,
 	MarkdownRenderer,
 	PdfDocument,
 	Ref,
@@ -2389,6 +2391,40 @@ class FoundationDiagnosticTests(unittest.TestCase):
 		converter._postprocess_chars()
 		self.assertTrue(all(char.strike for char in converter.chars[:-1]))
 		self.assertFalse(converter.chars[-1].strike)
+
+	def test_text_and_image_evidence_stays_on_its_own_page(self):
+		font = Font("F1", "Helvetica")
+		first = Char("A", 10, 0, 15, 10, 10, font, 1, 20, paint_order=20)
+		second = Char("B", 10, 0, 15, 10, 10, font, 2, 20, paint_order=20)
+		image = ImageItem(25, 0, 30, 10, 1, 21, "example.png", b"")
+		converter = Converter(make_pdf([b"", b""]))
+		converter.chars = [second, first]
+		converter.images = [image]
+		converter.segments = [Segment(0, 5, 30, 5, 0.75, 1, 15)]
+		converter.fills = [
+			Fill(0, 0, 30, 15, (1.0, 1.0, 0.0), 1, 10, paint_order=10),
+			Fill(0, 0, 30, 15, (0.0, 0.0, 0.0), 2, 10, paint_order=10),
+			Fill(0, 0, 30, 15, (0.0, 0.0, 0.0), 1, 5, paint_order=30),
+		]
+		rect = (0, 0, 35, 15)
+		converter.links = [
+			LinkItem(rect, "https://example.com/page-2", None, 2, "12 0 R"),
+			LinkItem(rect, "https://example.com/first", None, 1, "13 0 R"),
+			LinkItem(rect, "https://example.com/second", None, 1, "14 0 R"),
+		]
+
+		converter._postprocess_chars()
+
+		self.assertEqual(converter.chars, [first, second])
+		self.assertFalse(first.invisible)
+		self.assertTrue(first.strike)
+		self.assertTrue(first.highlight)
+		self.assertEqual((first.link, first.link_object_ref), ("https://example.com/first", "13 0 R"))
+		self.assertEqual((image.link, image.link_object_ref), (first.link, first.link_object_ref))
+		self.assertTrue(second.invisible)
+		self.assertFalse(second.strike)
+		self.assertFalse(second.highlight)
+		self.assertEqual((second.link, second.link_object_ref), ("https://example.com/page-2", "12 0 R"))
 
 	def test_dotted_section_continuations_are_not_missing_bullets(self):
 		stream = b"\n".join(

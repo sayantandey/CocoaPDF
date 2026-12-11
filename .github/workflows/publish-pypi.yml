@@ -36,7 +36,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up pinned build Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13.14"
           cache: pip
@@ -88,19 +88,23 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python -m pip install --disable-pip-version-check "setuptools==84.0.0"
-          rm -rf build dist src/*.egg-info
+          python -m pip install --disable-pip-version-check --only-binary=:all: \
+            --require-hashes --no-deps -r /dev/stdin <<'EOF'
+          flit_core==4.2.0 \
+              --hash=sha256:2bee22dc8ba89c2e35b4e1ad575e596aac945c85672dd8f3cad21b629036e044
+          EOF
+          rm -rf dist
           python scripts/stamp_version.py "${VERSION}"
           export PYTHONHASHSEED=0
           export SOURCE_DATE_EPOCH="$(git show -s --format=%ct "${HEAD_SHA}")"
           python - <<'PY'
           from pathlib import Path
-          from setuptools import build_meta
+          from flit_core import buildapi
 
           output = Path("dist").resolve()
           output.mkdir(parents=True, exist_ok=False)
-          wheel = build_meta.build_wheel(str(output))
-          sdist = build_meta.build_sdist(str(output))
+          wheel = buildapi.build_wheel(str(output))
+          sdist = buildapi.build_sdist(str(output))
           print("built", wheel)
           print("built", sdist)
           PY
@@ -111,7 +115,7 @@ jobs:
             --summary "${RUNNER_TEMP}/pypi-build-summary.json"
 
       - name: Upload the verified Python distributions
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cocoapdf-pypi-${{ steps.release.outputs.version }}
           path: |
@@ -139,13 +143,13 @@ jobs:
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
 
       - name: Download the exact distributions
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: cocoapdf-pypi-${{ needs.build.outputs.version }}
           path: dist
@@ -202,12 +206,12 @@ jobs:
           persist-credentials: false
 
       - name: Set up verification Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13.14"
 
       - name: Download the verified distributions
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: cocoapdf-pypi-${{ needs.build.outputs.version }}
           path: dist
@@ -227,8 +231,8 @@ jobs:
           set -euo pipefail
           requirements="${RUNNER_TEMP}/uv-publisher-requirements.txt"
           cat > "${requirements}" <<'EOF'
-          uv==0.12.0 \
-              --hash=sha256:cbff74f884846d794713670faf8abe10db3bd70c43b01e63223f74eb7d958689
+          uv==0.13.4 \
+              --hash=sha256:05e4332791b4d55b6dde8695b7fa6079b26991519f44760887c5dfbd5ca4fe53
           EOF
           python -m pip install \
             --disable-pip-version-check \
@@ -241,7 +245,7 @@ jobs:
           python - <<'PY'
           import importlib.metadata
 
-          expected = "0.12.0"
+          expected = "0.13.4"
           actual = importlib.metadata.version("uv")
           if actual != expected:
               raise SystemExit(

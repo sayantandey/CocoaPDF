@@ -31,7 +31,7 @@ MACHO_CPUS = {
 }
 
 VERSION_PATTERN = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
-PYINSTALLER_VERSION = "6.21.0"
+PYINSTALLER_VERSION = "6.22.3"
 WINDOWS_ICON_RELATIVE = Path(
 	"docs/assets/brand/icons/app/cocoapdf-app-icon.ico"
 )
@@ -41,8 +41,8 @@ PINNED_LICENSES = {
 		"78b12c3a81360b357002334f0e70ea0e92eebf7a9b358805c03c48484945f3bb",
 	),
 	"pyinstaller": (
-		Path("licenses/PyInstaller-6.21.0.txt"),
-		"571f650c741ae1f6d8b689ef639b02c93297b84cef32db7c5211674d7b6fc094",
+		Path("licenses/PyInstaller-6.22.3.txt"),
+		"0598064c7d2718e38d7914a7d08343b2fa008e3bea9ebba2aa7a6ffa5900dd64",
 	),
 }
 
