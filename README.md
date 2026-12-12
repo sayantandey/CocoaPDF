@@ -42,6 +42,12 @@ Apple Silicon and Intel executables. Verify downloads against
 [SHA256SUMS.txt][download-checksums] and check the build details in
 [RELEASE.json][download-manifest].
 
+### Desktop app
+
+[CocoaPDF Desktop](desktop/README.md) adds a local review workspace with PDF
+overlays, a structure inspector, batch conversion, and export. The desktop
+workflow builds installers for Windows, macOS, and Linux.
+
 ## Usage
 
 ```bash

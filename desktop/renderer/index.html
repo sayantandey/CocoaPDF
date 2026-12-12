@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CocoaPDF</title>
+<meta name="description" content="Convert text-layer PDFs locally and review their extracted structure.">
+<link rel="stylesheet" href="./desktop.css">
+</head>
+<body>
+<div class="app">
+  <header class="top">
+    <div class="brand"><img src="./brand.svg" alt="CocoaPDF"><b>CocoaPDF</b><div class="crumb" id="crumb"></div></div>
+    <button class="search" data-act="palette" aria-label="Open command palette"><i data-ic="search"></i><span>Search headings, pages and commands</span><kbd id="kmod">⌘K</kbd></button>
+    <div class="acts">
+      <button class="enginepill" id="enginePill" data-act="engine"><i class="dot"></i><span class="lbl">Engine idle</span></button>
+      <button class="btn" data-act="open"><i data-ic="up"></i><span>Open PDF</span></button>
+      <button class="btn pri" data-act="export"><i data-ic="down"></i><span>Export</span></button>
+    </div>
+  </header>
+  <div class="body" id="bodyGrid">
+    <nav class="rail" aria-label="Sections">
+      <button class="ib" data-act="home" data-view="home" data-tip="New conversion" aria-label="New conversion"><i data-ic="plus"></i></button>
+      <span style="height:6px"></span>
+      <button class="ib" data-act="view" data-view="doc" data-tip="Document" aria-label="Document"><i data-ic="doc"></i></button>
+      <button class="ib" data-act="view" data-view="library" data-tip="Library" aria-label="Library"><i data-ic="lib"></i></button>
+      <button class="ib" data-act="view" data-view="batch" data-tip="Batch" aria-label="Batch"><i data-ic="batch"></i></button>
+      <span class="gap"></span>
+      <button class="ib" data-act="keys" data-tip="Shortcuts" aria-label="Keyboard shortcuts"><i data-ic="keys"></i></button>
+      <button class="ib" data-act="view" data-view="settings" data-tip="Settings" aria-label="Settings"><i data-ic="set"></i></button>
+    </nav>
+    <aside class="side" id="side" aria-label="Outline and pages"></aside>
+    <main class="main" id="main"><div class="empty" style="margin:auto">Loading CocoaPDF…</div></main>
+    <aside class="insp" id="insp" aria-label="Inspector"></aside>
+  </div>
+  <footer class="status" id="status"></footer>
+</div>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+<div class="dropov" id="dropov"><div>Drop PDFs to convert them</div></div>
+<input type="file" id="file" accept="application/pdf,.pdf" multiple hidden>
+<script type="module" src="./renderer.mjs"></script>
+</body>
+</html>

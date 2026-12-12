@@ -1,0 +1,130 @@
+name: CocoaPDF Desktop
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/desktop-ci.yml
+      - desktop/**
+      - src/cocoapdf/**
+      - scripts/build_onefile.py
+      - pyproject.toml
+      - licenses/**
+      - docs/assets/brand/**
+      - examples/cases/**/input.pdf
+      - examples/LICENSE.txt
+      - LICENSE
+      - NOTICE
+      - THIRD_PARTY_NOTICES.txt
+  push:
+    branches: ["feat/cocoapdf-desktop"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    name: Package Desktop / ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-22.04
+            architecture: x64
+            installer: "*.AppImage"
+          - target: windows-x64
+            runner: windows-2025
+            architecture: x64
+            executable: dist/win-unpacked/CocoaPDF Desktop.exe
+            installer: "*.exe"
+          - target: macos-x64
+            runner: macos-15-intel
+            architecture: x64
+            executable: dist/mac/CocoaPDF Desktop.app/Contents/MacOS/CocoaPDF Desktop
+            installer: "*.dmg"
+          - target: macos-arm64
+            runner: macos-15
+            architecture: arm64
+            executable: dist/mac-arm64/CocoaPDF Desktop.app/Contents/MacOS/CocoaPDF Desktop
+            installer: "*.dmg"
+
+    defaults:
+      run:
+        working-directory: desktop
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.22.3"
+          architecture: ${{ matrix.architecture }}
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13.14"
+          architecture: ${{ matrix.architecture }}
+          cache: pip
+
+      - name: Install native engine build tools
+        working-directory: .
+        run: python -m pip install --disable-pip-version-check -e ".[build]"
+
+      - name: Install locked desktop dependencies
+        run: npm ci
+
+      - name: Run desktop unit tests
+        run: npm test
+
+      - name: Package app without publishing
+        env:
+          COCOAPDF_BUILD_PYTHON: python
+        run: npm run package -- --publish never
+
+      - name: Install the Linux virtual display
+        if: runner.os == 'Linux'
+        run: |
+          if ! command -v xvfb-run >/dev/null || ! command -v xauth >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y xvfb xauth
+          fi
+
+      - name: Smoke-test the Linux AppImage
+        if: runner.os == 'Linux'
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          shopt -s nullglob
+          appimages=(dist/*.AppImage)
+          test "${#appimages[@]}" -eq 1
+          xvfb-run -a node scripts/smoke-package.cjs "${appimages[0]}"
+
+      - name: Smoke-test the packaged macOS app
+        if: runner.os == 'macOS'
+        env:
+          COCOAPDF_SMOKE_EXECUTABLE: ${{ matrix.executable }}
+        run: node scripts/smoke-package.cjs "$COCOAPDF_SMOKE_EXECUTABLE"
+
+      - name: Smoke-test the packaged Windows app
+        if: runner.os == 'Windows'
+        env:
+          COCOAPDF_SMOKE_EXECUTABLE: ${{ matrix.executable }}
+        run: node scripts/smoke-package.cjs "$env:COCOAPDF_SMOKE_EXECUTABLE"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cocoapdf-desktop-${{ matrix.target }}
+          path: desktop/dist/${{ matrix.installer }}
+          if-no-files-found: error
+          retention-days: 14

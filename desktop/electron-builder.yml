@@ -1,0 +1,62 @@
+appId: io.github.sayantandey.cocoapdf.desktop
+productName: CocoaPDF Desktop
+artifactName: CocoaPDF-Desktop-${version}-${os}-${arch}.${ext}
+copyright: Copyright (c) 2026 Sayantan Dey
+directories:
+  output: dist
+asar: true
+npmRebuild: false
+publish: null
+beforePack: ./scripts/before-pack.cjs
+
+files:
+  - main.cjs
+  - preload.cjs
+  - native-engine.cjs
+  - app-protocol.cjs
+  - smoke.cjs
+  - renderer/**
+  - '!node_modules/@napi-rs/**'
+  - '!node_modules/@types/**'
+  - '!node_modules/pdfjs-dist/legacy/**'
+  - '!node_modules/pdfjs-dist/types/**'
+  - '!node_modules/pdfjs-dist/web/**'
+
+extraResources:
+  - from: .engine-build/dist/cocoapdf-engine
+    to: engine
+  - from: ../examples/cases/strategic_corner_cases/input.pdf
+    to: samples/strategic_corner_cases.pdf
+  - from: ../examples/cases/tagged_semantics/input.pdf
+    to: samples/tagged_semantics.pdf
+  - from: ../examples/cases/scope_and_adversarial/input.pdf
+    to: samples/scope_and_adversarial.pdf
+  - from: ../LICENSE
+    to: licenses/CocoaPDF.txt
+  - from: ../NOTICE
+    to: licenses/CocoaPDF-NOTICE.txt
+  - from: ../examples/LICENSE.txt
+    to: licenses/CocoaPDF-examples.txt
+  - from: node_modules/dompurify/LICENSE
+    to: licenses/DOMPurify.txt
+  - from: node_modules/pdfjs-dist/LICENSE
+    to: licenses/PDF.js.txt
+
+mac:
+  target: dmg
+  icon: ../docs/assets/brand/logo/cocoapdf-mark.svg
+  category: public.app-category.productivity
+  identity: "-"
+  hardenedRuntime: false
+  notarize: false
+
+win:
+  target: nsis
+  icon: ../docs/assets/brand/icons/app/cocoapdf-app-icon.ico
+
+linux:
+  target: AppImage
+  icon: ../docs/assets/brand/logo/cocoapdf-mark.svg
+  category: Office
+  executableName: cocoapdf-desktop
+  syncDesktopName: true

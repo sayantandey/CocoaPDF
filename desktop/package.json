@@ -1,0 +1,31 @@
+{
+  "name": "cocoapdf-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local PDF conversion and evidence review",
+  "author": "Sayantan Dey",
+  "license": "MIT",
+  "main": "main.cjs",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "start": "electron .",
+    "smoke": "electron . --desktop-smoke",
+    "test": "node --test",
+    "package": "electron-builder --config electron-builder.yml",
+    "package:dir": "electron-builder --config electron-builder.yml --dir"
+  },
+  "dependencies": {
+    "dompurify": "3.5.1",
+    "pdfjs-dist": "6.5.438"
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0"
+  },
+  "desktopName": "cocoapdf-desktop.desktop",
+  "overrides": {
+    "tar": "8.1.7"
+  }
+}
