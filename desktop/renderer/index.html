@@ -6,6 +6,8 @@
 <title>CocoaPDF</title>
 <meta name="description" content="Convert text-layer PDFs locally and review their extracted structure.">
 <link rel="stylesheet" href="./desktop.css">
+<link rel="stylesheet" href="./pdf-editor.css">
+<link rel="stylesheet" href="./page-layout.css">
 </head>
 <body>
 <div class="app">
@@ -18,11 +20,16 @@
       <button class="btn pri" data-act="export"><i data-ic="down"></i><span>Export</span></button>
     </div>
   </header>
+  <div class="document-tabs" id="docTabs" hidden>
+    <div class="document-tab-list" id="docTabList" role="tablist" aria-label="Open PDFs"></div>
+    <button class="ib" type="button" data-act="new-doc-tab" aria-label="Open another PDF" title="Open another PDF"><i data-ic="plus" data-cls="s"></i></button>
+  </div>
   <div class="body" id="bodyGrid">
     <nav class="rail" aria-label="Sections">
       <button class="ib" data-act="home" data-view="home" data-tip="New conversion" aria-label="New conversion"><i data-ic="plus"></i></button>
       <span style="height:6px"></span>
       <button class="ib" data-act="view" data-view="doc" data-tip="Document" aria-label="Document"><i data-ic="doc"></i></button>
+      <button class="ib" data-act="view" data-view="editor" data-tip="Edit PDF (experimental)" aria-label="Edit PDF (experimental)"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 4H5v15h9m4-13 2 2-8 8-4 1 1-4z"/><path d="m16.5 7.5 2 2"/></svg></button>
       <button class="ib" data-act="view" data-view="library" data-tip="Library" aria-label="Library"><i data-ic="lib"></i></button>
       <button class="ib" data-act="view" data-view="batch" data-tip="Batch" aria-label="Batch"><i data-ic="batch"></i></button>
       <span class="gap"></span>

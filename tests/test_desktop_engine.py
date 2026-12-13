@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 from cocoapdf import __version__, convert
 from cocoapdf import desktop_engine
+from cocoapdf.html.css import DEFAULT_CSS
 from cocoapdf.synthetic import image_xobject_rgb, make_pdf, text_op
 
 
@@ -96,6 +97,7 @@ class DesktopEngineTests(unittest.TestCase):
 		cli_output = json.loads(cli.stdout)
 		self.assertEqual(payload["markdown"], cli_output["markdown"])
 		self.assertEqual(payload["html"], cli_output["html"])
+		self.assertEqual(payload["previewCSS"], DEFAULT_CSS)
 		self.assertEqual(json.loads(payload["semanticJSON"]), cli_output["semantic_document"])
 		self.assertEqual(json.loads(payload["reportJSON"]), cli_output["report"])
 		self.assertEqual([page["n"] for page in payload["pages"]], [2, 3])

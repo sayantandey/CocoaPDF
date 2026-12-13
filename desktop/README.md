@@ -13,6 +13,38 @@ engine, PDF.js, and all assets needed for offline use. The library holds open
 documents for the session. Theme and conversion preferences are saved on the
 device. Desktop opens PDFs up to 64 MiB and saves exports up to 192 MiB.
 
+Each open PDF has a document tab. Switch tabs to return to a document's review
+position, or close a tab to release its preview. Completed documents can be
+reopened from the session library. **Page layout** shows the source appearance
+alongside the semantic review. The semantic HTML and Markdown exports reflow
+the recovered content.
+
+**Edit PDF (experimental)** is a separate workspace for page order, rotation,
+removal, and adding text. Save the edited PDF through the system dialog, which
+suggests an edited copy. Text additions are overlays. They leave the underlying
+text intact, and removed pages remain recoverable. Use a dedicated redaction
+tool to permanently remove content. The editor refuses signed and encrypted PDFs.
+PDF actions remain inert inside the editor.
+
+## Download installers
+
+Sign in to GitHub and open the newest successful Desktop branch run. Its
+summary lists the four smoke-tested installers and their archive checksums.
+Download the artifact for your system and unzip it. Artifacts expire after 14
+days.
+[Desktop branch builds](https://github.com/sayantandey/CocoaPDF/actions/workflows/desktop-ci.yml?query=branch%3Afeat%2Fcocoapdf-desktop)
+
+| Platform | Artifact | Installer inside |
+| --- | --- | --- |
+| Windows x64 | `cocoapdf-desktop-windows-x64` | `.exe` |
+| macOS Apple Silicon | `cocoapdf-desktop-macos-arm64` | `.dmg` |
+| macOS Intel | `cocoapdf-desktop-macos-x64` | `.dmg` |
+| Linux x64 | `cocoapdf-desktop-linux-x64` | `.AppImage` |
+
+The Windows preview installers are unsigned and the macOS previews are
+ad-hoc signed. On Linux, make the extracted AppImage executable before
+running it.
+
 ## Develop and test
 
 From a source checkout with Python 3.9+ and Node.js 22.12+:
@@ -29,7 +61,7 @@ Development uses the repository's `.venv` if present and otherwise uses
 `python3` on macOS or Linux and `python` on Windows. Set
 `COCOAPDF_DESKTOP_PYTHON` to choose another interpreter. The smoke test opens
 the app, converts a bundled PDF, and checks the source raster, overlays, review
-tabs, and export controls.
+tabs, zoom, page layout, export controls, and PDF editing.
 
 ## Build an installer
 
@@ -48,17 +80,6 @@ npm run package -- --publish never
 Set `COCOAPDF_BUILD_PYTHON` if the build interpreter has a different executable
 name. The build freezes the conversion engine for the host and bundles it
 under the app's resources. The output is in `desktop/dist/`.
-
-| Platform | Installer |
-| --- | --- |
-| Windows x64 | NSIS executable |
-| macOS x64 and Apple Silicon | Separate DMGs |
-| Linux x64 | AppImage |
-
-The desktop CI workflow builds and smoke-tests these targets and uploads
-installers as Actions artifacts. These development installers use ad-hoc
-signing on macOS. Public distribution requires Windows signing and macOS
-Developer ID signing and notarization.
 
 The CLI and Python package continue to install and run without the desktop
 toolchain. See [CocoaPDF](../README.md) for their usage and release packages.

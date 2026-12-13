@@ -1,0 +1,77 @@
+.layout-preview {
+  min-height: 100%;
+  background: var(--sunk);
+}
+
+.layout-preview-note {
+  margin: 0;
+  padding: 10px 24px;
+  color: var(--mut);
+  font-size: 12px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+
+.layout-preview-pages {
+  display: flex;
+  flex-direction: column;
+  align-items: safe center;
+  gap: 32px;
+  padding: 36px 24px 60px;
+}
+
+.layout-preview-sheet {
+  position: relative;
+  flex: none;
+  width: min(100%, 1300px);
+  background: #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, .06), 0 6px 22px rgba(30, 20, 10, .12);
+}
+
+.layout-preview-zoomed .layout-preview-sheet {
+  width: calc(var(--layout-page-width) * var(--layout-zoom, 1));
+}
+
+.layout-preview-label {
+  position: absolute;
+  top: -20px;
+  left: 0;
+  color: var(--mut);
+  font-size: 11.5px;
+}
+
+.layout-preview-raster {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.layout-preview-raster canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.layout-preview-marker {
+  position: absolute;
+  pointer-events: none;
+  outline: 2px solid var(--acc);
+  box-shadow: 0 0 0 4px rgba(255, 255, 255, .8);
+}
+
+.layout-preview-error {
+  margin: 0;
+  padding: 2rem 1rem;
+  text-align: center;
+  font-size: .9rem;
+  color: #4d4540;
+}
+
+.semantic-preview-note {
+  max-width: 860px;
+  margin: 0 auto 10px;
+  padding: 0 2px;
+  color: var(--mut);
+  font-size: 12px;
+}

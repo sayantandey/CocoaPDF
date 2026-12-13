@@ -16,6 +16,7 @@ const exportTypes = {
   md: 'Markdown',
   html: 'HTML',
   json: 'JSON',
+  pdf: 'PDF document',
   zip: 'CocoaPDF archive',
 };
 const controllers = new Map();
@@ -62,11 +63,14 @@ async function saveExport(filename, bytes) {
       || !(bytes instanceof Uint8Array) || !bytes.byteLength || bytes.byteLength > maxExportBytes) {
     throw new Error('The export is invalid or exceeds the desktop export limit.');
   }
+  if (extension === 'pdf' && Buffer.from(bytes.subarray(0, 5)).toString('ascii') !== '%PDF-') {
+    throw new Error('The edited file is not a PDF.');
+  }
   if (saving) throw new Error('An export dialog is already open.');
   saving = true;
   try {
     const result = await dialog.showSaveDialog(window, {
-      title: 'Save CocoaPDF export',
+      title: extension === 'pdf' ? 'Save edited PDF' : 'Save CocoaPDF export',
       defaultPath: path.join(app.getPath('downloads'), filename),
       filters: [{ name: exportTypes[extension], extensions: [extension] }],
       properties: ['createDirectory', 'showOverwriteConfirmation'],
@@ -170,6 +174,17 @@ async function createWindow() {
   contents.on('will-navigate', (event) => event.preventDefault());
   contents.on('will-redirect', (event) => event.preventDefault());
   contents.on('will-attach-webview', (event) => event.preventDefault());
+  contents.on('will-prevent-unload', (event) => {
+    const choice = dialog.showMessageBoxSync(window, {
+      type: 'warning',
+      title: 'Unsaved PDF edits',
+      message: 'Close CocoaPDF and discard unsaved PDF edits?',
+      buttons: ['Keep editing', 'Discard edits'],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (choice === 1) event.preventDefault();
+  });
   window.on('closed', () => {
     for (const controller of controllers.values()) controller.abort();
     controllers.clear();
@@ -195,6 +210,7 @@ app.whenReady().then(async () => {
     renderer: path.join(__dirname, 'renderer'),
     pdfjs: path.dirname(require.resolve('pdfjs-dist/package.json')),
     dompurify: path.dirname(require.resolve('dompurify')),
+    pdfLib: path.join(__dirname, 'node_modules', '@cantoo', 'pdf-lib', 'dist'),
   }));
   appSession.webRequest.onBeforeRequest({
     urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*', 'file://*/*'],

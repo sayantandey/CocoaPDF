@@ -127,50 +127,14 @@ export function previewContent(html, assets) {
   return fragment;
 }
 
-export const PREVIEW_CSS = `
-:host { display: block; color-scheme: light; color: #1f2328; background: #fff; font: 15px/1.55 system-ui, sans-serif; }
-.cocoapdf-document { max-width: 72rem; margin: 1.4rem auto; padding: 0 1rem; }
-h1, h2, h3 { line-height: 1.2; }
-img { max-width: 100%; height: auto; }
+const VIEWER_CSS = `
+:host { display: block; color-scheme: light; font-size: 1rem; container-type: inline-size; }
+img { max-inline-size: 100%; }
 a[href] { color: #0969da; }
-table { border-collapse: collapse; margin: 1rem 0; max-width: 100%; }
-.cocoapdf-table-container { max-width: 100%; overflow-x: auto; }
-.cocoapdf-table-container:focus-visible { outline: 2px solid #0969da; outline-offset: 2px; }
-th, td { border: 1px solid #999; padding: .25rem .5rem; }
-caption { text-align: start; font-weight: 600; margin-bottom: .35rem; }
-caption.cocoapdf-caption-bottom { caption-side: bottom; margin-top: .35rem; margin-bottom: 0; }
-blockquote { border-left: .25rem solid #bbb; margin-left: 0; padding-left: 1rem; color: #333; }
-pre { background: #f5f5f5; padding: .75rem; overflow-x: auto; }
-mark { background: #fff59d; }
-.cocoapdf-figure { margin-top: 1rem; margin-bottom: 1rem; max-width: 100%; }
-.cocoapdf-figure img { display: block; object-fit: contain; }
-.cocoapdf-align-left { margin-left: 0; margin-right: auto; text-align: left; }
-.cocoapdf-align-center { margin-left: auto; margin-right: auto; text-align: center; }
-.cocoapdf-align-right { margin-left: auto; margin-right: 0; text-align: right; }
-.cocoapdf-figure figcaption { margin-top: .35rem; font-style: italic; color: #444; }
-.cocoapdf-columns { columns: 2; column-gap: 2rem; margin: 1rem 0; }
-.cocoapdf-columns > * { break-inside: avoid-column; }
-.cocoapdf-page-break { border: 0; border-top: 1px dashed #bbb; }
-.cocoapdf-toc ol { list-style-position: inside; }
-.cocoapdf-toc ol ol { margin-left: 1.5rem; }
-.cocoapdf-toc-page { float: inline-end; font-variant-numeric: tabular-nums; }
-.cocoapdf-table-note { font-size: .9em; font-style: italic; }
-.cocoapdf-callout, .cocoapdf-sidebar, .cocoapdf-annotation { margin: 1rem 0; }
-.cocoapdf-callout { border-left: .25rem solid #6b8fb3; padding-left: 1rem; }
-.cocoapdf-sidebar, .cocoapdf-annotation { border: 1px solid #c8ccd1; padding: .75rem; }
-.cocoapdf-form, .cocoapdf-form-appearance { display: grid; gap: .65rem; margin: 1rem 0; }
-.cocoapdf-form-appearance label { display: block; }
-.cocoapdf-form-field { display: grid; grid-template-columns: minmax(8rem, max-content) 1fr; column-gap: .5rem; }
-.cocoapdf-form-field-name { font-weight: 600; }
-.cocoapdf-form-field-value-evidenced { align-items: center; box-sizing: border-box; display: inline-flex; padding: 0 .25rem; }
-.cocoapdf-equation { overflow-x: auto; margin: 1rem 0; }
-.cocoapdf-task-item { list-style-type: none; }
-li > input[type="checkbox"][disabled] { margin-inline-end: .35rem; }
-[role="doc-footnote"] { font-size: .92em; border-top: 1px solid #ddd; margin-top: .75rem; padding-top: .5rem; }
-[data-cocoapdf-node] { border-radius: 4px; transition: background .1s, box-shadow .1s; cursor: pointer; scroll-margin: 90px; }
-.c-hov { background: rgba(46, 106, 230, .06); box-shadow: 0 0 0 4px rgba(46, 106, 230, .06); }
-.c-sel { background: rgba(138, 79, 50, .08) !important; box-shadow: 0 0 0 2px rgba(138, 79, 50, .55), 0 0 0 6px rgba(138, 79, 50, .10) !important; }
-@media (max-width: 48rem) {
+[data-cocoapdf-node] { border-radius: 4px; transition: box-shadow .1s; cursor: pointer; scroll-margin: 90px; }
+.c-hov { box-shadow: 0 0 0 3px rgba(46, 106, 230, .22); }
+.c-sel { box-shadow: 0 0 0 2px rgba(138, 79, 50, .55), 0 0 0 6px rgba(138, 79, 50, .10); }
+@container (max-width: 48rem) {
   .cocoapdf-columns { columns: auto; }
   .cocoapdf-form-field { grid-template-columns: 1fr; }
   .cocoapdf-document img { height: auto !important; }
@@ -179,3 +143,12 @@ li > input[type="checkbox"][disabled] { margin-inline-end: .35rem; }
   [data-cocoapdf-node] { transition: none; }
 }
 `;
+
+export function previewStyles(engineStyles) {
+  // The sidecar sends the packaged stylesheet directly. Never adopt the
+  // <style> elements of the converted document or CSS from a source PDF.
+  const stylesheet = typeof engineStyles === 'string'
+    ? engineStyles.replace(/^([ \t]*)body(?=\s*\{)/gm, '$1:host')
+    : ':host { font-family: system-ui, sans-serif; line-height: 1.5; color: #1f2328; background: #fff; }';
+  return stylesheet + '\n' + VIEWER_CSS;
+}

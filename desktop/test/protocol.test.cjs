@@ -5,7 +5,12 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { ENTRY_URL, resolveResource, resourceHandler } = require('../app-protocol.cjs');
 
-const directories = { renderer: path.resolve('renderer'), pdfjs: path.resolve('pdfjs'), dompurify: path.resolve('purify') };
+const directories = {
+  renderer: path.resolve('renderer'),
+  pdfjs: path.resolve('pdfjs'),
+  dompurify: path.resolve('purify'),
+  pdfLib: path.resolve('pdf-editing-library'),
+};
 const origin = 'cocoapdf://desktop';
 
 test('local renderer and approved PDF viewer files resolve to their own roots', () => {
@@ -19,6 +24,10 @@ test('local renderer and approved PDF viewer files resolve to their own roots', 
   });
   assert.equal(resolveResource(origin + '/vendor/dompurify/purify.es.mjs', directories).file,
     path.join(directories.dompurify, 'purify.es.mjs'));
+  assert.deepEqual(resolveResource(origin + '/vendor/pdf-lib/pdf-lib.esm.min.mjs', directories), {
+    file: path.join(directories.pdfLib, 'pdf-lib.esm.min.js'),
+    contentType: 'text/javascript; charset=utf-8',
+  });
 });
 
 test('the scheme exposes neither local files nor unrestricted vendor files', () => {
@@ -30,6 +39,7 @@ test('the scheme exposes neither local files nor unrestricted vendor files', () 
     origin + '/vendor/pdfjs/package.json',
     origin + '/vendor/pdfjs/build/%2fnot-app.mjs',
     origin + '/vendor/dompurify/other.mjs',
+    origin + '/vendor/pdf-lib/pdf-lib.js',
     origin + '/index.html?file=/tmp/demo.pdf',
   ]) {
     assert.equal(resolveResource(url, directories), null, url);

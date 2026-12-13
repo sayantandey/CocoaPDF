@@ -66,6 +66,8 @@ function resolveResource(url, directories) {
     file = path.join(directories.pdfjs, ...segments.slice(2));
   } else if (pathname === '/vendor/dompurify/purify.es.mjs') {
     file = path.join(directories.dompurify, 'purify.es.mjs');
+  } else if (pathname === '/vendor/pdf-lib/pdf-lib.esm.min.mjs') {
+    file = path.join(directories.pdfLib, 'pdf-lib.esm.min.js');
   } else {
     return null;
   }

@@ -1,6 +1,11 @@
 import { PdfSource } from './pdf-source.mjs';
-import { PREVIEW_CSS, previewContent } from './preview.mjs';
+import { previewContent, previewStyles } from './preview.mjs';
+import { mountPageLayout } from './page-layout.mjs';
 import { buildExport, safeDocumentName, zipFiles } from './export.mjs';
+import { hasUnsavedPdfEdits, mountPdfEditor } from './pdf-editor.mjs';
+import {
+  DocumentTabs, fitPageWidth, pageAnchor, pageNaturalWidth, scrollForAnchor, zoomStep,
+} from './document-review.mjs';
 
 const desktop = window.cocoaDesktop;
 const PDF_LIMIT = 64 * 1024 * 1024;
@@ -115,7 +120,7 @@ const confCls = (c, t) => c < t ? 'low' : c < Math.min(0.95, t + 0.08) ? 'mid' :
 /* ------------------------------------------------------------------ state */
 const W = window.innerWidth;
 const S = {
-  docs: [], doc: null, view: 'home', jobs: [],
+  docs: [], doc: null, tabs: new DocumentTabs(), view: 'home', jobs: [],
   mode: store.get('mode', W < 760 ? 'out' : 'split'), tab: store.get('tab', 'preview'),
   side: store.get('side', W >= 1500), sideTab: 'outline', insp: store.get('insp', W > 1180),
   ov: store.get('ov', { blocks: true, regions: false, lines: false }), lowOnly: false,
@@ -217,6 +222,16 @@ let activeSource = null;
 let activeSourceDoc = null;
 let stopPages = null;
 let stopThumbs = null;
+let stopPdfEditor = null;
+let pageLayout = null;
+
+function stopPageLayout() {
+  pageLayout?.destroy();
+  pageLayout = null;
+}
+
+function sizePageLayout() { pageLayout?.setZoom(S.zoom); }
+function pageLayoutFitPercent() { return pageLayout?.fitPercent() ?? null; }
 
 function sourceFor(doc) {
   if (activeSourceDoc !== doc) {
@@ -228,6 +243,7 @@ function sourceFor(doc) {
 }
 
 function releaseSource() {
+  stopPageLayout();
   stopPages?.();
   stopThumbs?.();
   stopPages = null;
@@ -238,14 +254,105 @@ function releaseSource() {
 }
 
 /* ------------------------------------------------------------------ rendering: shell */
-function renderAll() { renderTop(); renderRail(); renderSide(); renderMain(); renderInsp(); renderStatus(); }
+
+let mountedReview = null;
+const reviewFields = ['mode', 'tab', 'sideTab', 'zoom', 'curPage', 'sel', 'filter', 'treeLow', 'lowOnly'];
+const positions = {
+  source: '#src',
+  output: '#obody',
+  sidebar: '#side .scr',
+  inspector: '#insp .scr',
+};
+
+function rememberReview() {
+  const d = S.doc;
+  if (!d) return;
+  d.review = Object.fromEntries(reviewFields.map((field) => [field, S[field]]));
+  rememberReviewScroll();
+}
+
+function rememberReviewScroll() {
+  if (!mountedReview) return;
+  mountedReview.scroll ??= {};
+  for (const [area, selector] of Object.entries(positions)) {
+    const element = $(selector);
+    if (element && element.clientWidth && element.clientHeight) {
+      mountedReview.scroll[area] = { left: element.scrollLeft, top: element.scrollTop };
+    }
+  }
+}
+
+function restoreReviewScroll(doc) {
+  for (const [area, scroll] of Object.entries(doc.scroll || {})) {
+    $(positions[area])?.scrollTo({ ...scroll, behavior: 'instant' });
+  }
+}
+
+function renderAll() {
+  rememberReviewScroll();
+  renderTop();
+  renderSide();
+  renderMain();
+  renderInsp();
+  renderStatus();
+  mountedReview = S.view === 'doc' ? S.doc : null;
+  if (mountedReview) restoreReviewScroll(mountedReview);
+}
+
 function renderTop() {
   const d = S.doc;
-  $('#crumb').innerHTML = d ? `<span class="sep">/</span><button data-act="pal-docs" title="Switch document"><span class="nm">${esc(d.name)}</span>${d.sample ? '<span class="badge">Sample</span>' : ''}${icon('chevd', 's')}</button>` : '';
   $('#bodyGrid').classList.toggle('side-on', S.side && S.view === 'doc' && Boolean(d));
   $('#bodyGrid').classList.toggle('insp-on', S.insp && S.view === 'doc' && Boolean(d));
-  $('[data-act=export]').disabled = !d?.payload || S.exporting;
+  $('[data-act=export]').disabled = S.view === 'editor' || !d?.payload || S.exporting;
+  renderDocumentTabs();
 }
+
+function renderDocumentTabs() {
+  const bar = $('#docTabs');
+  const list = $('#docTabList', bar);
+  const ids = S.tabs.ids;
+  const previousFocus = list.contains(document.activeElement) ? document.activeElement.dataset.id : null;
+  const active = S.tabs.activeId;
+  const documentVisible = S.view === 'doc' || S.view === 'editor';
+  bar.hidden = !ids.length;
+  $('.app').classList.toggle('has-tabs', Boolean(ids.length));
+  const panel = $('#main');
+  if (documentVisible && active) {
+    panel.setAttribute('role', 'tabpanel');
+    panel.setAttribute('aria-labelledby', `doc-tab-${active}`);
+  } else {
+    panel.removeAttribute('role');
+    panel.removeAttribute('aria-labelledby');
+  }
+  const documents = new Map(S.docs.map((doc) => [doc.id, doc]));
+  list.innerHTML = ids.map((id) => {
+    const doc = documents.get(id);
+    const selected = active === id && documentVisible;
+    return `<div class="document-tab${selected ? ' on' : ''}">
+      <button class="document-tab-label" id="doc-tab-${id}" type="button" role="tab"
+        aria-controls="main" aria-selected="${selected}" tabindex="${id === active ? 0 : -1}"
+        data-act="doc-tab" data-id="${id}" title="${esc(doc.name)}">
+        ${icon('doc', 's')}<span>${esc(doc.name)}</span>
+        ${doc.converting && !doc.prog?.error ? '<i class="dot busy" aria-label="Converting"></i>' : doc.prog?.error ? '<i class="dot err" aria-label="Conversion failed"></i>' : ''}
+      </button>
+      <button type="button" class="document-tab-close" tabindex="-1" data-act="close-doc"
+        data-id="${id}" aria-label="Close ${esc(doc.name)}" title="Close tab">${icon('x', 's')}</button>
+    </div>`;
+  }).join('');
+  const tab = active && document.getElementById(`doc-tab-${active}`);
+  if (tab && previousFocus === active) tab.focus({ preventScroll: true });
+}
+
+function focusDocumentTab() {
+  const tab = document.getElementById(`doc-tab-${S.tabs.activeId}`);
+  if (!tab) {
+    ($('#dropzone [data-act=open]') || $('.top [data-act=open]')).focus();
+    return;
+  }
+  tab.focus({ preventScroll: true });
+  tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
 function renderRail() {
   $$('.rail [data-view]').forEach((b) => b.classList.toggle('on', b.dataset.view === S.view));
 }
@@ -297,6 +404,8 @@ function renderSide() {
 /* ------------------------------------------------------------------ main views */
 function renderMain() {
   const m = $('#main');
+  stopPdfEditor?.();
+  stopPdfEditor = null;
   if (S.view === 'doc' && !S.doc) S.view = 'home';
   if (S.view === 'doc') return renderDocView();
   stopPages?.();
@@ -306,11 +415,25 @@ function renderMain() {
   else if (S.view === 'library') m.innerHTML = libraryHTML();
   else if (S.view === 'batch') m.innerHTML = batchHTML();
   else if (S.view === 'settings') m.innerHTML = settingsHTML();
+  else if (S.view === 'editor') {
+    m.replaceChildren();
+    if (S.doc?.pdf && S.doc.payload) {
+      stopPdfEditor = mountPdfEditor(m, {
+        document: S.doc,
+        save: (filename, bytes) => desktop.save(filename, bytes),
+        notify: toast,
+      });
+    } else {
+      m.innerHTML = `<div class="view"><div class="vh"><h1>Edit PDF</h1><span class="badge">Experimental</span></div>
+        <div class="vb"><p>Open a PDF to edit its pages.</p><button class="btn pri" data-act="open">${icon('up', 's')} Open PDF</button></div></div>`;
+    }
+  }
   renderRail();
 }
 
 function renderDocView() {
   const d = S.doc; const m = $('#main');
+  stopPageLayout();
   stopPages?.();
   stopPages = null;
   const p = d.payload;
@@ -355,32 +478,98 @@ function renderDocView() {
 }
 
 /* ---------- source pages */
+
 let srcRO = null;
+
 function observeSrc() {
-  if (srcRO) srcRO.disconnect();
-  const src = $('#src'); if (!src) return;
-  srcRO = new ResizeObserver(() => { if (S.zoom === 'fit') sizePages(); });
+  srcRO?.disconnect();
+  const src = $('#src');
+  if (!src) return;
+  srcRO = new ResizeObserver(() => {
+    sizePages();
+    sizePageLayout();
+  });
   srcRO.observe(src);
 }
-function pageWidth(pg) {
-  const src = $('#src'); const avail = Math.max(240, (src ? src.clientWidth : 800) - 48);
-  if (S.zoom === 'fit') return Math.min(avail, 1300);
-  return pg.w * 1.3333 * S.zoom / 100;
+
+function pageRect(element) {
+  return {
+    number: Number(element.dataset.p),
+    left: element.offsetLeft,
+    top: element.offsetTop,
+    width: element.offsetWidth,
+    height: element.offsetHeight,
+  };
 }
 
-function sizePages() {
-  const d = S.doc;
-  const host = $('#pages');
-  if (!d?.payload || !host) return;
-  const pg = d.payload.pages[0];
-  host.style.setProperty('--page-width', S.zoom === 'fit' ? `${Math.min(Math.max(240, $('#src').clientWidth - 48), 1300)}px` : 'var(--zoom-width)');
-  host.style.setProperty('--zoom', String(S.zoom === 'fit' ? 1 : S.zoom / 100));
-  const z = $('#zoomv');
-  if (z && pg) {
-    z.textContent = S.zoom === 'fit' ? 'Fit' : S.zoom + '%';
-    z.title = S.zoom === 'fit' ? `Fit width (${Math.round(pageWidth(pg) / (pg.w * 1.3333) * 100)}%)` : 'Fit width (0)';
+function sourceViewportAnchor() {
+  const src = $('#src');
+  const pages = $('#pages');
+  if (!src?.clientWidth || !src.clientHeight || !pages?.firstElementChild?.matches('.page')) return null;
+  const centerY = src.scrollTop + src.clientHeight / 2;
+
+  // The pages are in vertical order, so finding the current one does not
+  // require reading layout from every page in a long PDF.
+  let lower = 0;
+  let upper = pages.children.length - 1;
+  while (lower < upper) {
+    const middle = (lower + upper) >>> 1;
+    const candidate = pages.children[middle];
+    if (candidate.offsetTop + candidate.offsetHeight < centerY) lower = middle + 1;
+    else upper = middle;
   }
+  const page = pageRect(pages.children[lower]);
+  const centerX = src.scrollLeft + src.clientWidth / 2;
+  return pageAnchor(page, centerX, centerY);
 }
+
+function restoreSourceAnchor(anchor, src) {
+  const element = $(`.page[data-p="${anchor?.page}"]`, src);
+  if (!element) return;
+  const viewport = { width: src.clientWidth, height: src.clientHeight };
+  const position = scrollForAnchor(pageRect(element), anchor, viewport);
+  src.scrollTo({ ...position, behavior: 'instant' });
+}
+
+function currentSourcePage() {
+  return S.doc?.pages?.get(sourceViewportAnchor()?.page ?? S.curPage)
+    || S.doc?.payload?.pages[0];
+}
+
+function sourceFitWidth(src, pages) {
+  const style = getComputedStyle(pages);
+  const padding = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+  return fitPageWidth(src.clientWidth, padding);
+}
+
+function sizePages(anchor = undefined) {
+  const src = $('#src');
+  const host = $('#pages');
+  if (!src || !host || !S.doc?.payload) return;
+  const visible = src.clientWidth > 0;
+  const before = anchor === undefined && visible ? sourceViewportAnchor() : anchor;
+  const width = visible ? sourceFitWidth(src, host) : null;
+  const fitted = S.zoom === 'fit';
+
+  const fitChanged = host.classList.contains('fit-width') !== fitted;
+  host.classList.toggle('fit-width', fitted);
+  const previous = host.style.getPropertyValue('--fit-width');
+  if (width != null) host.style.setProperty('--fit-width', `${width}px`);
+  host.style.setProperty('--zoom', String(fitted ? 1 : S.zoom / 100));
+  if (visible && before && (anchor !== undefined || fitChanged || previous !== `${width}px`)) {
+    restoreSourceAnchor(before, src);
+  }
+
+  const label = $('#zoomv');
+  if (!label) return;
+  label.textContent = fitted ? 'Fit' : S.zoom + '%';
+  const page = width && currentSourcePage();
+  const fitPercent = page ? width / pageNaturalWidth(page.w) * 100 : pageLayoutFitPercent();
+  label.title = fitted && fitPercent
+    ? `Fit width (${Math.round(fitPercent)}%)`
+    : 'Fit width (0)';
+}
+
 function renderPages() {
   const d = S.doc;
   const host = $('#pages');
@@ -390,12 +579,12 @@ function renderPages() {
     return;
   }
   host.innerHTML = d.payload.pages.map((pg) => `
-    <div class="page" data-p="${pg.n}" style="aspect-ratio:${pg.w}/${pg.h};--original-width:${pg.w * 1.3333}px">
+    <div class="page" data-p="${pg.n}" style="aspect-ratio:${pg.w}/${pg.h};--original-width:${pageNaturalWidth(pg.w)}px">
       <span class="pn">Page ${pg.n}</span>
       <div class="pimg" role="img" aria-label="Page ${pg.n}"></div>
       <div class="ov" data-p="${pg.n}"></div>
     </div>`).join('');
-  sizePages();
+  sizePages(null);
   const entries = $$('.page', host).map((page) => {
     const number = Number(page.dataset.p);
     const element = $('.pimg', page);
@@ -456,9 +645,10 @@ function scrollToNode(n, smooth = true) {
   src.scrollTo({ top: Math.max(0, y), left: pe.offsetWidth > src.clientWidth ? Math.max(0, x) : 0, behavior: smooth ? 'smooth' : 'auto' });
 }
 function scrollToPage(p) {
+  pageLayout?.scrollToPage(p);
   const pe = $(`.page[data-p="${p}"]`); const src = $('#src');
-  if (pe && src && S.mode === 'out') setMode('split');
-  if (pe && src) src.scrollTo({ top: pe.offsetTop - 26, behavior: 'smooth' });
+  if (pe && src && S.mode === 'out' && !pageLayout) setMode('split');
+  if (pe && src && S.mode !== 'out') src.scrollTo({ top: pe.offsetTop - 26, behavior: 'smooth' });
   S.curPage = p;
 }
 
@@ -471,14 +661,16 @@ function renderOutTabs() {
   if (S.tab === 'markdown') tools = `<button class="ib ${S.wrap ? 'on' : ''}" data-act="wrap" data-tip="Wrap lines">${icon('wrap', 's')}</button><button class="ib" data-act="copy" data-what="md" data-tip="Copy Markdown">${icon('copy', 's')}</button>`;
   else if (S.tab === 'preview') tools = `<button class="ib" data-act="copy" data-what="html" data-tip="Copy HTML">${icon('copy', 's')}</button>`;
   else if (S.tab === 'structure') tools = `<button class="ib" data-act="treeall" data-v="1" data-tip="Expand all">${icon('plus', 's')}</button><button class="ib" data-act="treeall" data-v="0" data-tip="Collapse all">${icon('minus', 's')}</button>`;
-  el.innerHTML = t('preview', 'Preview', 'eye') + t('markdown', 'Markdown', 'code') + t('structure', 'Structure', 'tree', p ? `<i>${d.flat.length}</i>` : '') + t('report', 'Report', 'chart', p && p.report.warnings.length ? `<i>${p.report.warnings.length}</i>` : '') + '<span class="sp"></span>' + (p ? tools : '');
+  el.innerHTML = t('preview', 'Preview', 'eye') + t('page-layout', 'Page layout', 'doc') + t('markdown', 'Markdown', 'code') + t('structure', 'Structure', 'tree', p ? `<i>${d.flat.length}</i>` : '') + t('report', 'Report', 'chart', p && p.report.warnings.length ? `<i>${p.report.warnings.length}</i>` : '') + '<span class="sp"></span>' + (p ? tools : '');
 }
 function renderOut() {
   const d = S.doc; const ob = $('#obody'); if (!ob) return;
+  stopPageLayout();
   if (!d.payload) { ob.innerHTML = ''; return; }
   const p = d.payload;
   if (p.report.encrypted && S.tab !== 'report') { ob.innerHTML = `<div class="empty" style="padding-top:80px">${icon('lock')}<h3 style="margin:10px 0 6px;color:var(--ink)">This PDF is encrypted</h3>Open the report for details.</div>`; return; }
   if (S.tab === 'preview') renderPreview(ob);
+  else if (S.tab === 'page-layout') renderPageLayout(ob);
   else if (S.tab === 'markdown') renderMarkdown(ob);
   else if (S.tab === 'structure') renderTree(ob);
   else renderReport(ob);
@@ -490,7 +682,7 @@ function buildPreview(d) {
   const host = document.createElement('div');
   const root = host.attachShadow({ mode: 'open' });
   const style = document.createElement('style');
-  style.textContent = PREVIEW_CSS;
+  style.textContent = previewStyles(d.payload.previewCSS);
   root.append(style, previewContent(d.payload.html, d.payload.assets));
 
   const resolve = (t) => { let el = t && t.closest ? t.closest('[data-cocoapdf-node]') : null; while (el && !d.idx.has(el.dataset.cocoapdfNode)) el = el.parentElement && el.parentElement.closest('[data-cocoapdf-node]'); return el; };
@@ -516,13 +708,28 @@ function buildPreview(d) {
 }
 function renderPreview(ob) {
   const d = S.doc; if (!d.preview) buildPreview(d);
-  ob.innerHTML = '<div class="paperwrap"><div class="paper" id="paper"></div></div>';
+  ob.innerHTML = '<div class="paperwrap"><p class="semantic-preview-note">Reflowed HTML preview. See Page layout for the original appearance.</p><div class="paper" id="paper"></div></div>';
   $('#paper').appendChild(d.preview.host);
   if (S.sel) markPreview(S.sel, true);
 }
+function renderPageLayout(ob) {
+  const d = S.doc;
+  if (!d.pdf || !d.payload.pages.length) {
+    ob.innerHTML = '<div class="empty">No source pages could be displayed.</div>';
+    return;
+  }
+  pageLayout = mountPageLayout(ob, sourceFor(d), d.payload.pages);
+  sizePageLayout();
+  if (S.sel) pageLayout.select(d.idx.get(S.sel), { scrollTo: true });
+}
 function previewEl(id) { const d = S.doc; return d.preview && d.preview.root.querySelector(`[data-cocoapdf-node="${CSS.escape(id)}"]`); }
 function markPreview(id, scroll) {
-  const d = S.doc; if (!d.preview) return;
+  const d = S.doc;
+  if (pageLayout) {
+    pageLayout.select(d.idx.get(id), { scrollTo: scroll });
+    return;
+  }
+  if (!d.preview) return;
   d.preview.root.querySelectorAll('.c-sel').forEach((e) => e.classList.remove('c-sel'));
   let n = d.idx.get(id); let el = null;
   while (n && !(el = previewEl(n.id))) n = n.parent;
@@ -696,7 +903,7 @@ function markSel(id, from) {
     const row = $(`.tr[data-id="${CSS.escape(id)}"]`); if (row) { row.classList.add('sel'); if (from !== 'tree') row.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
   }
 }
-function clearSel() { S.sel = null; $$('.bx.sel').forEach((e) => { e.classList.remove('sel'); if (e.dataset.tmp) e.remove(); }); const d = S.doc; if (d && d.preview) d.preview.root.querySelectorAll('.c-sel').forEach((e) => e.classList.remove('c-sel')); $$('.tr.sel,.md .hit').forEach((e) => e.classList.remove('sel', 'hit')); renderInsp(); }
+function clearSel() { S.sel = null; pageLayout?.select(null); $$('.bx.sel').forEach((e) => { e.classList.remove('sel'); if (e.dataset.tmp) e.remove(); }); const d = S.doc; if (d && d.preview) d.preview.root.querySelectorAll('.c-sel').forEach((e) => e.classList.remove('c-sel')); $$('.tr.sel,.md .hit').forEach((e) => e.classList.remove('sel', 'hit')); renderInsp(); }
 function hover(id, from) {
   if (S.hov === id) return; S.hov = id; const d = S.doc;
   $$('.bx.hov').forEach((e) => e.classList.remove('hov')); $$('.tr.hov').forEach((e) => e.classList.remove('hov'));
@@ -782,6 +989,7 @@ async function runConversion(d, opts) {
     }
   }, 200);
   update();
+  renderDocumentTabs();
   try {
     await Engine.load();
     if (d.jobId !== id) return;
@@ -811,11 +1019,13 @@ async function runConversion(d, opts) {
     d.converting = false;
     d.prog = null;
     if (S.doc === d && S.view === 'doc') renderAll();
+    else renderDocumentTabs();
     toast(`Converted ${d.name} in ${fmtS(payload.total)}`);
   } catch (error) {
     if (d.jobId !== id) return;
     d.prog = { error: String(error.message || error) };
     update();
+    renderDocumentTabs();
   } finally {
     clearInterval(elapsed);
     if (d.jobId === id) d.jobId = null;
@@ -989,7 +1199,7 @@ function batchHTML() {
   return `<div class="view"><div class="vh"><h1>Batch</h1><button class="btn" data-act="exportall">${icon('zip', 's')}Export all as .zip</button><button class="btn pri" data-act="open" data-batch="1">${icon('plus', 's')}Add PDFs</button></div><div class="vb">
   <p class="muted" style="margin:0 0 14px">Files convert one after another in local processes with the default options from Settings. Drop several PDFs anywhere in this view to queue them.</p>${jobsHTML()}</div></div>`;
 }
-const SHORTCUTS = [[[MOD, 'K'], 'Command palette'], [[MOD, 'O'], 'Open PDF'], [[MOD, 'E'], 'Export'], [['1–4'], 'Preview, Markdown, Structure, Report'], [['J', 'K'], 'Next and previous block'], [['[', ']'], 'Previous and next page'], [['B'], 'Toggle block overlay'], [['R'], 'Toggle regions'], [['L'], 'Toggle line trace'], [['F'], 'Flag low-confidence blocks'], [['+', '−'], 'Zoom'], [['0'], 'Fit width'], [['S'], 'Toggle sidebar'], [['I'], 'Toggle inspector'], [['Esc'], 'Clear selection or close'], [['?'], 'Show shortcuts']];
+const SHORTCUTS = [[[MOD, 'K'], 'Command palette'], [[MOD, 'O'], 'Open PDF'], [[MOD, 'E'], 'Export'], [['1–5'], 'Preview, Markdown, Structure, Report, Page layout'], [['Ctrl', 'Tab'], 'Next document tab'], [[MOD, 'W'], 'Close current document tab'], [['J', 'K'], 'Next and previous block'], [['[', ']'], 'Previous and next page'], [['B'], 'Toggle block overlay'], [['R'], 'Toggle regions'], [['L'], 'Toggle line trace'], [['F'], 'Flag low-confidence blocks'], [['+', '−'], 'Zoom'], [['0'], 'Fit width'], [['S'], 'Toggle sidebar'], [['I'], 'Toggle inspector'], [['Esc'], 'Clear selection or close'], [['?'], 'Show shortcuts']];
 const shortcutsHTML = () => `<div class="shortcuts">${SHORTCUTS.map(([k, l]) => `<div>${l}<span>${k.map((x) => `<kbd>${x}</kbd>`).join('')}</span></div>`).join('')}</div>`;
 function sw(on, act, extra = '') { return `<button class="sw ${on ? 'on' : ''}" role="switch" aria-checked="${!!on}" data-act="${act}" ${extra}></button>`; }
 
@@ -1030,7 +1240,7 @@ function settingsHTML() {
 
 /* ------------------------------------------------------------------ export */
 function exportModal() {
-  const d = S.doc; if (!d?.payload || S.exporting) return;
+  const d = S.doc; if (S.view === 'editor' || !d?.payload || S.exporting) return;
   const st = S.exp = {
     ...d.opts,
     formats: [...S.defaults.formats],
@@ -1110,7 +1320,17 @@ async function doExport() {
     if (JSON.stringify(options) !== JSON.stringify(d.opts)) {
       toast('Preparing the export…', 'info');
       await Engine.load();
-      payload = await Engine.convert(++Engine.sequence, d.pdf, options);
+      if (!S.tabs.ids.includes(d.id)) return;
+      const id = d.exportId = ++Engine.sequence;
+      try {
+        payload = await Engine.convert(id, d.pdf, options);
+      } catch (error) {
+        if (d.exportId === id) throw error;
+        return;
+      } finally {
+        if (d.exportId === id) d.exportId = null;
+      }
+      if (!S.tabs.ids.includes(d.id)) return;
     }
     const base = safeDocumentName(d.name);
     const files = buildExport(payload, base, st);
@@ -1184,11 +1404,14 @@ function commands() {
   const d = S.doc; const c = [];
   const add = (t, g, ic, run, k = '') => c.push({ t, g, ic, run, k });
   add('Open PDF…', 'Action', 'up', () => $('[data-act=open]').click(), MOD + ' O');
-  if (d && d.payload) add('Export…', 'Action', 'down', exportModal, MOD + ' E');
+  if (d?.payload) {
+    if (S.view !== 'editor') add('Export…', 'Action', 'down', exportModal, MOD + ' E');
+    add('Edit PDF (experimental)', 'Go to', 'doc', () => go('editor'));
+  }
   add('New conversion', 'Action', 'plus', () => go('home'));
   add(Engine.state === 'ready' ? 'Engine is ready' : 'Start the local engine', 'Action', 'cpu', () => Engine.load().catch(() => {}));
   if (d && d.payload) {
-    [['preview', 'Preview', '1'], ['markdown', 'Markdown', '2'], ['structure', 'Structure', '3'], ['report', 'Report', '4']].forEach(([t, l, k]) => add('Show ' + l, 'View', 'eye', () => { go('doc'); setTab(t); }, k));
+    [['preview', 'Preview', '1'], ['markdown', 'Markdown', '2'], ['structure', 'Structure', '3'], ['report', 'Report', '4'], ['page-layout', 'Page layout', '5']].forEach(([t, l, k]) => add('Show ' + l, 'View', 'eye', () => { go('doc'); setTab(t); }, k));
     add('Toggle block overlay', 'View', 'blocks', () => toggleOv('blocks'), 'B'); add('Toggle regions', 'View', 'regions', () => toggleOv('regions'), 'R'); add('Toggle line trace', 'View', 'lines', () => toggleOv('lines'), 'L');
     add('Source only', 'View', 'doc', () => setMode('src')); add('Side by side', 'View', 'split', () => setMode('split')); add('Output only', 'View', 'code', () => setMode('out'));
     add('Zoom to fit', 'View', 'search', () => setZoom('fit'), '0');
@@ -1231,26 +1454,86 @@ function closePalette() { const p = $('#pscrim'); if (p) p.remove(); if (lastFoc
 function shortcutsModal() { openModal(`<div class="mh"><h2>Keyboard shortcuts</h2><button class="ib" data-act="closemodal" aria-label="Close">${icon('x')}</button></div><div class="mb" style="padding-bottom:22px">${shortcutsHTML()}</div>`, 'keys'); }
 
 /* ------------------------------------------------------------------ actions */
+
 function go(view) {
   closePop();
   const next = view === 'doc' && !S.doc ? 'home' : view;
   if (next === S.view) return;
+  rememberReview();
   S.view = next;
   if (next !== 'doc') releaseSource();
   renderAll();
 }
 
-function openDoc(id) {
+function restoreReview(doc) {
+  const defaults = {
+    mode: store.get('mode', window.innerWidth < 760 ? 'out' : 'split'),
+    tab: store.get('tab', 'preview'),
+    sideTab: 'outline',
+    zoom: 'fit',
+    curPage: doc?.payload?.pages[0]?.n || 1,
+    sel: null,
+    filter: '',
+    treeLow: false,
+    lowOnly: false,
+  };
+  S.doc = doc;
+  S.hov = null;
+  Object.assign(S, doc?.review || defaults);
+}
+
+function openDoc(id, { focus = false } = {}) {
   const d = S.docs.find((doc) => doc.id === id);
   if (!d) return;
-  if (S.doc !== d) releaseSource();
-  S.doc = d;
-  S.sel = null;
-  S.hov = null;
-  S.curPage = d.payload?.pages[0]?.n || 1;
-  S.zoom = 'fit';
-  S.view = 'doc';
-  renderAll();
+  if (S.doc !== d || S.view !== 'doc') {
+    rememberReview();
+    closePop();
+    releaseSource();
+    S.tabs.open(id);
+    restoreReview(d);
+    S.view = 'doc';
+    renderAll();
+  }
+  if (focus) focusDocumentTab();
+  else document.getElementById(`doc-tab-${id}`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+function closeDocumentTab(id, { focus = false } = {}) {
+  if (!S.tabs.ids.includes(id)) return;
+  const doc = S.docs.find((d) => d.id === id);
+  const active = S.tabs.activeId === id;
+  rememberReview();
+  closePop();
+  S.tabs.close(id);
+
+  Engine.cancel(doc.jobId);
+  Engine.cancel(doc.exportId);
+  doc.jobId = null;
+  doc.exportId = null;
+  doc.converting = false;
+  doc.prog = null;
+  // Keep completed conversions in the session library and Batch. Discard the
+  // prepared review DOM, and remove incomplete documents entirely.
+  doc.preview = null;
+  doc.md = null;
+  doc.mdLines = null;
+  doc.mdPlain = null;
+  if (!doc.payload) {
+    S.docs = S.docs.filter((entry) => entry !== doc);
+    doc.pdf = null;
+  }
+
+  if (active) {
+    releaseSource();
+    mountedReview = null;
+    const next = S.docs.find((entry) => entry.id === S.tabs.activeId) || null;
+    restoreReview(next);
+    if (S.view === 'doc' || S.view === 'editor') S.view = next ? 'doc' : 'home';
+    renderAll();
+  } else {
+    renderDocumentTabs();
+  }
+  if (focus) focusDocumentTab();
 }
 
 function setTab(t) {
@@ -1260,18 +1543,38 @@ function setTab(t) {
   renderOutTabs();
   renderOut();
 }
-function setMode(m) { S.mode = m; store.set('mode', m); const sp = $('#split'); if (!sp) return; sp.className = 'split ' + (m === 'src' ? 'only-src' : m === 'out' ? 'only-out' : ''); $$('[data-act=mode]').forEach((b) => b.classList.toggle('on', b.dataset.m === m)); if (S.zoom === 'fit') requestAnimationFrame(sizePages); }
-function toggleOv(o) { S.ov[o] = !S.ov[o]; store.set('ov', S.ov); $$(`[data-act=ov][data-o=${o}]`).forEach((b) => b.classList.toggle('on', S.ov[o])); repaintOverlays(); }
-function setZoom(z) {
-  const pg = S.doc?.payload?.pages[0];
-  if (!pg) return;
-  const cur = S.zoom === 'fit' ? Math.round(pageWidth(pg) / (pg.w * 1.3333) * 100) : S.zoom;
-  const steps = [25, 33, 50, 67, 75, 90, 100, 110, 125, 150, 175, 200, 250, 300];
-  if (z === 'fit') S.zoom = 'fit';
-  else if (z > 0) S.zoom = steps.find((s) => s > cur) || 300;
-  else S.zoom = [...steps].reverse().find((s) => s < cur) || 25;
-  sizePages();
+
+function setMode(mode) {
+  const sp = $('#split');
+  if (!sp || S.mode === mode) return;
+  const before = sourceViewportAnchor();
+  if (before) S.doc.sourceAnchor = before;
+  S.mode = mode;
+  store.set('mode', mode);
+  sp.className = 'split ' + (mode === 'src' ? 'only-src' : mode === 'out' ? 'only-out' : '');
+  $$('[data-act=mode]').forEach((button) => button.classList.toggle('on', button.dataset.m === mode));
+  sizePages(S.doc.sourceAnchor);
+  sizePageLayout();
 }
+
+function toggleOv(o) { S.ov[o] = !S.ov[o]; store.set('ov', S.ov); $$(`[data-act=ov][data-o=${o}]`).forEach((b) => b.classList.toggle('on', S.ov[o])); repaintOverlays(); }
+
+function setZoom(direction) {
+  const page = currentSourcePage();
+  if (!page) return;
+  const src = $('#src');
+  const host = $('#pages');
+  const before = sourceViewportAnchor();
+  const fit = src?.clientWidth && host
+    ? sourceFitWidth(src, host) / pageNaturalWidth(page.w) * 100
+    : pageLayoutFitPercent() ?? 100;
+  const next = zoomStep(S.zoom, direction, fit);
+  if (next === S.zoom) return;
+  S.zoom = next;
+  sizePages(before);
+  sizePageLayout();
+}
+
 function setTheme(t) { S.theme = t; store.set('theme', t); applyTheme(); if (S.view === 'settings') renderMain(); }
 function setupGutter() {
   const g = $('#gut'); const sp = $('#split'); if (!g) return;
@@ -1295,21 +1598,7 @@ async function copy(text, what) {
   }
 }
 
-function dismissConversion(doc) {
-  const id = doc.jobId;
-  doc.jobId = null;
-  Engine.cancel(id);
-  doc.converting = false;
-  doc.prog = null;
-  if (!doc.payload) {
-    releaseSource();
-    S.docs = S.docs.filter((entry) => entry !== doc);
-    S.doc = S.docs.find((entry) => entry.payload) || null;
-    S.sel = null;
-  }
-  if (!S.doc) S.view = 'home';
-  renderAll();
-}
+
 
 document.addEventListener('click', (e) => {
   const pop = $('#pop'); if (pop && !pop.contains(e.target) && !e.target.closest('#thrBtn')) closePop();
@@ -1325,8 +1614,8 @@ document.addEventListener('click', (e) => {
     case 'home': go('home'); break;
     case 'sample': void openSample(t.dataset.sample); break;
     case 'engine': if (Engine.state === 'ready') go('settings'); else Engine.load().catch(() => {}); break;
-    case 'toggleSide': S.side = !S.side; store.set('side', S.side); renderTop(); renderSide(); renderMain(); break;
-    case 'toggleInsp': S.insp = !S.insp; store.set('insp', S.insp); renderTop(); renderInsp(); renderMain(); break;
+    case 'toggleSide': S.side = !S.side; store.set('side', S.side); renderAll(); break;
+    case 'toggleInsp': S.insp = !S.insp; store.set('insp', S.insp); renderAll(); break;
     case 'sidetab': S.sideTab = t.dataset.t; renderSide(); break;
     case 'sel': go('doc'); select(t.dataset.id, 'side'); break;
     case 'page': scrollToPage(+t.dataset.p); $$('.thumb').forEach((x) => x.classList.toggle('on', x === t)); break;
@@ -1355,8 +1644,10 @@ document.addEventListener('click', (e) => {
     case 'copycmd': copy($('#cmdline').textContent, 'command'); break;
     case 'doexport': doExport(); break;
     case 'exportall': exportAll(); break;
-    case 'opendoc': openDoc(t.dataset.id); break;
-    case 'pal-docs': openPalette('Open '); break;
+    case 'opendoc': openDoc(t.dataset.id, { focus: true }); break;
+    case 'doc-tab': openDoc(t.dataset.id, { focus: true }); break;
+    case 'close-doc': closeDocumentTab(t.dataset.id, { focus: true }); break;
+    case 'new-doc-tab': S.batchPick = false; $('#file').click(); break;
     case 'palette': openPalette(); break;
     case 'keys': shortcutsModal(); break;
     case 'libf': S.libF = t.dataset.v; renderMain(); break;
@@ -1365,9 +1656,9 @@ document.addEventListener('click', (e) => {
     case 'theme': setTheme(t.dataset.v); break;
     case 'setnav': S.setTab = t.dataset.id; $$('.set nav button').forEach((b) => b.classList.toggle('on', b === t)); { const s = $('#s-' + t.dataset.id); if (s) s.scrollIntoView({ behavior: 'smooth', block: 'start' }); } break;
 
-    case 'cancel': if (d) { dismissConversion(d); toast('Conversion cancelled', 'info'); } break;
+    case 'cancel': if (d) { closeDocumentTab(d.id, { focus: true }); toast('Conversion cancelled', 'info'); } break;
     case 'cancel-job': cancelBatch(Number(t.dataset.id)); break;
-    case 'progclose': if (d) dismissConversion(d); break;
+    case 'progclose': if (d) closeDocumentTab(d.id, { focus: true }); break;
     case 'retry': if (d) void runConversion(d, d.opts || optsOf(S.defaults)); break;
 
   }
@@ -1411,6 +1702,39 @@ window.addEventListener('drop', (e) => {
 document.addEventListener('keydown', (e) => {
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName) || document.activeElement.isContentEditable;
   const mod = e.metaKey || e.ctrlKey; const k = e.key;
+  const inModal = Boolean($('#scrim') || $('#pscrim'));
+  const focusedTab = e.target.closest?.('[data-act="doc-tab"]');
+  const currentTab = S.tabs.activeId;
+  if (!inModal && currentTab && e.ctrlKey && k === 'Tab') {
+    e.preventDefault();
+    openDoc(S.tabs.relative(currentTab, e.shiftKey ? -1 : 1), { focus: true });
+    return;
+  }
+  if (!inModal && currentTab && mod && !e.shiftKey && k.toLowerCase() === 'w') {
+    e.preventDefault();
+    closeDocumentTab(currentTab, { focus: true });
+    return;
+  }
+  if (!inModal && focusedTab && !mod && !e.altKey) {
+    const id = focusedTab.dataset.id;
+    const ids = S.tabs.ids;
+    const destination = {
+      ArrowLeft: S.tabs.relative(id, -1),
+      ArrowRight: S.tabs.relative(id, 1),
+      Home: ids[0],
+      End: ids.at(-1),
+    }[k];
+    if (destination) {
+      e.preventDefault();
+      openDoc(destination, { focus: true });
+      return;
+    }
+    if (k === 'Delete') {
+      e.preventDefault();
+      closeDocumentTab(id, { focus: true });
+      return;
+    }
+  }
   if (mod && k.toLowerCase() === 'k') { e.preventDefault(); $('#pscrim') ? closePalette() : openPalette(); return; }
   if (mod && k.toLowerCase() === 'o') { e.preventDefault(); $('[data-act=open]').click(); return; }
   if (mod && k.toLowerCase() === 'e') { e.preventDefault(); exportModal(); return; }
@@ -1419,7 +1743,7 @@ document.addEventListener('keydown', (e) => {
   const inDoc = S.view === 'doc' && S.doc && S.doc.payload;
   if (k === '?') { shortcutsModal(); return; }
   if (!inDoc) return;
-  const map = { '1': 'preview', '2': 'markdown', '3': 'structure', '4': 'report' };
+  const map = { '1': 'preview', '2': 'markdown', '3': 'structure', '4': 'report', '5': 'page-layout' };
   if (map[k]) setTab(map[k]);
   else if (k === 'j' || k === 'ArrowDown' && e.shiftKey) stepSel(1);
   else if (k === 'k') stepSel(-1);
@@ -1430,19 +1754,25 @@ document.addEventListener('keydown', (e) => {
   else if (k === '+' || k === '=') setZoom(1);
   else if (k === '-') setZoom(-1);
   else if (k === '0') setZoom('fit');
-  else if (k === 's') { S.side = !S.side; store.set('side', S.side); renderTop(); renderSide(); renderMain(); }
-  else if (k === 'i') { S.insp = !S.insp; store.set('insp', S.insp); renderTop(); renderInsp(); renderMain(); }
+  else if (k === 's') { S.side = !S.side; store.set('side', S.side); renderAll(); }
+  else if (k === 'i') { S.insp = !S.insp; store.set('insp', S.insp); renderAll(); }
   else if (k === '[' || k === ']') { const cur = S.curPage || 1; scrollToPage(clamp(cur + (k === ']' ? 1 : -1), 1, S.doc.pageN)); }
   else return;
   e.preventDefault();
 });
-document.addEventListener('scroll', (e) => {
-  if (e.target.id !== 'src') return;
-  const src = e.target; const mid = src.scrollTop + src.clientHeight * 0.35;
-  const pe = $$('.page', src).find((p) => p.offsetTop + p.offsetHeight > mid); if (pe) S.curPage = +pe.dataset.p;
+
+document.addEventListener('scroll', (event) => {
+  if (event.target.id === 'src') S.curPage = sourceViewportAnchor()?.page ?? S.curPage;
 }, true);
-window.addEventListener('resize', () => { if (S.view === 'doc' && S.zoom === 'fit') sizePages(); closePop(); });
-window.addEventListener('beforeunload', () => { releaseSource(); stopProgress?.(); });
+window.addEventListener('resize', closePop);
+
+window.addEventListener('beforeunload', (event) => {
+  if (S.docs.some(hasUnsavedPdfEdits)) {
+    event.preventDefault();
+    event.returnValue = '';
+  }
+});
+window.addEventListener('pagehide', () => { stopPdfEditor?.(); releaseSource(); stopProgress?.(); });
 
 /* ------------------------------------------------------------------ boot */
 $$('[data-ic]').forEach((el) => { el.outerHTML = icon(el.dataset.ic, el.dataset.cls || ''); });
