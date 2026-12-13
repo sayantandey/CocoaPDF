@@ -338,12 +338,13 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
   }
 
   async function savePdf() {
+    const savedDraft = draftKey(state.pages);
     busy = true;
     syncControls();
     try {
       const filename = safeDocumentName(item.name) + '-edited.pdf';
       if (await save(filename, previewBytes)) {
-        state.saved = draftKey(state.pages);
+        state.saved = savedDraft;
         if (alive) {
           announce('Edited PDF saved.');
           notify(`Saved ${filename}`);
