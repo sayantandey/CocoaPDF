@@ -19,8 +19,7 @@ async function checkRenderer() {
     if (!button || button.disabled) throw new Error('Missing desktop control: ' + selector);
     button.click();
   };
-  const hasSourceInk = () => {
-    const canvas = find('#pages .page .pimg canvas');
+  const hasInk = (canvas) => {
     if (!canvas?.width || !canvas.height) return false;
     const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
     for (let index = 0; index < pixels.length; index += 4) {
@@ -30,6 +29,9 @@ async function checkRenderer() {
     }
     return false;
   };
+  const sourcePage = () => find('#pages .page');
+  const sourceWidth = () => sourcePage()?.getBoundingClientRect().width || 0;
+  const hasSourceInk = () => hasInk(find('#pages .page .pimg canvas'));
 
   if (typeof window.require !== 'undefined' || typeof window.process !== 'undefined') {
     throw new Error('Node integration is visible in the renderer.');
@@ -42,6 +44,26 @@ async function checkRenderer() {
   await waitFor(() => find(sampleButton), 'the bundled sample control');
   choose(sampleButton);
   await waitFor(() => hasSourceInk() && !find('#progMount .prog'), 'visible source PDF and conversion');
+
+  choose('[data-act="zoom"][data-z="fit"]');
+  const fitted = sourceWidth();
+  choose('[data-act="zoom"][data-z="1"]');
+  await waitFor(() => sourceWidth() > fitted + 1, 'a wider PDF page after zooming in');
+  const enlarged = sourceWidth();
+  choose('[data-act="zoom"][data-z="-1"]');
+  await waitFor(() => sourceWidth() < enlarged - 1, 'a narrower PDF page after zooming out');
+
+  choose('[data-act="tab"][data-tab="page-layout"]');
+  const layoutCanvas = () => find('#obody .layout-preview-sheet[data-page="1"] canvas');
+  const sourceCanvas = () => find('#pages .page[data-p="1"] canvas');
+  await waitFor(() => {
+    const layout = layoutCanvas();
+    const source = sourceCanvas();
+    return layout && source && layout.width === source.width && layout.height === source.height
+      && hasInk(layout) && layout.toDataURL() === source.toDataURL();
+  }, 'the page layout drawing the same PDF pixels as the source');
+  choose('[data-act="zoom"][data-z="fit"]');
+
   choose('[data-act="tab"][data-tab="markdown"]');
   await waitFor(() => find('#md')?.textContent.includes('Tagged Semantics Review'), 'the converted Markdown');
   choose('[data-act="tab"][data-tab="structure"]');
@@ -53,6 +75,40 @@ async function checkRenderer() {
   choose('[data-act="export"]');
   await waitFor(() => find('[data-act="fmt"][data-f="json"]'), 'the export options');
   choose('[data-act="closemodal"]');
+
+  choose('.rail [data-act="home"]');
+  choose('[data-act="sample"][data-sample="scope_and_adversarial"]');
+  const firstTab = '[data-act="doc-tab"][title="tagged-semantics.pdf"]';
+  const secondTab = '[data-act="doc-tab"][title="forms-and-navigation.pdf"]';
+  await waitFor(() => find(secondTab)?.getAttribute('aria-selected') === 'true'
+    && !find('#progMount .prog') && hasSourceInk(), 'the second document in its own tab');
+  const closeSecond = '[data-act="close-doc"][data-id="' + find(secondTab).dataset.id + '"]';
+  choose(firstTab);
+  await waitFor(() => find(firstTab)?.getAttribute('aria-selected') === 'true'
+    && find('#paper > div')?.shadowRoot?.textContent.includes('Tagged Semantics Review'), 'switching back to the first document');
+  choose(closeSecond);
+  await waitFor(() => !find(secondTab) && find(firstTab)?.getAttribute('aria-selected') === 'true', 'closing only the second document tab');
+
+  choose('[data-view="editor"]');
+  const editedCanvas = () => find('.pdf-edit-paper canvas');
+  const editorAction = (action) => '[data-pdf-edit-action="' + action + '"]';
+  await waitFor(() => hasInk(editedCanvas()) && !find(editorAction('rotate-right'))?.disabled, 'the editable original PDF');
+  choose(editorAction('rotate-right'));
+  await waitFor(() => editedCanvas()?.width > editedCanvas()?.height
+    && !find(editorAction('save'))?.disabled, 'a real rotated PDF revision');
+  const beforeLabel = editedCanvas().toDataURL();
+  const label = find('[data-pdf-edit-label]');
+  label.value = 'Desktop smoke label';
+  label.dispatchEvent(new Event('input', { bubbles: true }));
+  await waitFor(() => find(editorAction('center-label'))?.disabled === false, 'the editor to accept text');
+  choose(editorAction('center-label'));
+  await waitFor(() => hasInk(editedCanvas()) && editedCanvas()?.toDataURL() !== beforeLabel
+    && !find(editorAction('save'))?.disabled, 'the added text in the edited PDF');
+  choose(editorAction('reset'));
+  await waitFor(() => editedCanvas()?.height > editedCanvas()?.width
+    && find(editorAction('save'))?.disabled, 'resetting to the unmodified PDF');
+
+  choose('[data-view="doc"]');
   await waitFor(() => hasSourceInk() && find('#pages .ov .bx'), 'the visible source and block overlays');
   await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   return { python: probe.py, cocoapdf: probe.ver };
@@ -66,7 +122,7 @@ async function smokeTest(window) {
     if (screenshot.isEmpty()) throw new Error('The native window did not produce a screenshot.');
     await writeFile(imageFile, screenshot.toPNG());
   }
-  console.log('Desktop smoke passed: local PDF render, conversion, review and export controls', versions);
+  console.log('Desktop smoke passed: PDF conversion, zoom, page layout, document tabs, export controls and PDF editing', versions);
 }
 
 module.exports = { smokeTest };

@@ -27,6 +27,7 @@ from .core import (
 	parse_page_selection,
 	plain_text,
 )
+from .html.css import DEFAULT_CSS
 from .ir.semantic import SemanticNode, SourceRef
 from .limits import MAX_PAGES
 
@@ -297,6 +298,7 @@ def _result_payload(converter: Converter, result: ConvertResult) -> Dict[str, An
 		"engine": f"CocoaPDF {__version__}",
 		"markdown": result.markdown,
 		"html": result.html,
+		"previewCSS": DEFAULT_CSS,
 		"nodes": [_compact_node(node) for node in semantic.children] if semantic else [],
 		"report": _compact_report(result.report),
 		"meta": {

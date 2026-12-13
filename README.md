@@ -4,9 +4,10 @@
 
 Convert structured PDFs with selectable text to editable **Markdown**, **HTML**, and **JSON**. CocoaPDF uses PDF-native evidence and runs locally with no OCR or AI.
 
-[![Download for Windows](https://img.shields.io/badge/Windows-Download-8A4F32?style=for-the-badge\&logo=windows\&logoColor=white\&labelColor=0078D4)][download-windows]
-[![Download for Linux](https://img.shields.io/badge/Linux-Download-8A4F32?style=for-the-badge\&logo=linux\&logoColor=000000\&labelColor=EFDECF)][download-linux]
-[![Download for macOS](https://img.shields.io/badge/macOS-Download-8A4F32?style=for-the-badge\&logo=apple\&logoColor=white\&labelColor=111111)][download-macos]
+[![Windows CLI download](https://img.shields.io/badge/Windows-CLI-8A4F32?style=for-the-badge\&logo=windows\&logoColor=white\&labelColor=0078D4)][download-windows]
+[![Linux CLI download](https://img.shields.io/badge/Linux-CLI-8A4F32?style=for-the-badge\&logo=linux\&logoColor=000000\&labelColor=EFDECF)][download-linux]
+[![macOS CLI download](https://img.shields.io/badge/macOS-CLI-8A4F32?style=for-the-badge\&logo=apple\&logoColor=white\&labelColor=111111)][download-macos]
+[![Desktop installers](https://img.shields.io/badge/Desktop-Installers-8A4F32?style=for-the-badge)](desktop/README.md#download-installers)
 <br>
 
 [![Verified OpenDataLoader score](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fsayantandey%2FCocoaPDF%2Fodl-badge%2Fbadges%2Fopendataloader.json&style=for-the-badge)](https://raw.githubusercontent.com/sayantandey/CocoaPDF/odl-badge/badges/opendataloader.provenance.json)
@@ -26,6 +27,8 @@ Convert structured PDFs with selectable text to editable **Markdown**, **HTML**,
 
 ## Installation
 
+### CLI and Python package
+
 **Python 3.9 or later** · **No runtime dependencies**
 
 ```bash
@@ -44,9 +47,10 @@ Apple Silicon and Intel executables. Verify downloads against
 
 ### Desktop app
 
-[CocoaPDF Desktop](desktop/README.md) adds a local review workspace with PDF
-overlays, a structure inspector, batch conversion, and export. The desktop
-workflow builds installers for Windows, macOS, and Linux.
+CocoaPDF Desktop adds a local review workspace with PDF overlays, a structure
+inspector, batch conversion, and export. Installers include the conversion
+engine for Windows x64, Linux x64, and macOS Intel and Apple Silicon.
+[Download CocoaPDF Desktop](desktop/README.md#download-installers)
 
 ## Usage
 

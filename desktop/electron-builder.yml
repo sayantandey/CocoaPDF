@@ -41,6 +41,8 @@ extraResources:
     to: licenses/DOMPurify.txt
   - from: node_modules/pdfjs-dist/LICENSE
     to: licenses/PDF.js.txt
+  - from: node_modules/@cantoo/pdf-lib/LICENSE.md
+    to: licenses/PDF-Lib.txt
 
 mac:
   target: dmg

@@ -128,3 +128,39 @@ jobs:
           path: desktop/dist/${{ matrix.installer }}
           if-no-files-found: error
           retention-days: 14
+
+  downloads:
+    name: Verified Desktop downloads
+    needs: package
+    if: github.event_name == 'push' && github.ref == 'refs/heads/feat/cocoapdf-desktop'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: Link the four smoke-tested installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          artifacts=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100")
+          base="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts"
+          rows=()
+          for target in windows-x64 macos-arm64 macos-x64 linux-x64; do
+            name="cocoapdf-desktop-$target"
+            artifact=$(jq -cer --arg name "$name" --arg sha "$GITHUB_SHA" '
+              [.artifacts[] | select(.name == $name and .workflow_run.head_sha == $sha and .expired == false)]
+              | select(length == 1) | .[0]
+            ' <<< "$artifacts")
+            id=$(jq -er '.id' <<< "$artifact")
+            digest=$(jq -er '.digest | sub("^sha256:"; "")' <<< "$artifact")
+            printf -v row '| %s | [Download](%s/%s) | `%s` |' "$target" "$base" "$id" "$digest"
+            rows+=("$row")
+          done
+          {
+            printf '## CocoaPDF Desktop installers\n\n'
+            printf 'Source: `%s`\n\n' "$GITHUB_SHA"
+            printf '| Platform | Installer artifact | Archive SHA-256 |\n| --- | --- | --- |\n'
+            printf '%s\n' "${rows[@]}"
+            printf '\nSign in to GitHub to download an artifact, then unzip it. Artifacts expire after 14 days.\n'
+          } >> "$GITHUB_STEP_SUMMARY"

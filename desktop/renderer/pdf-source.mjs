@@ -93,18 +93,14 @@ export class PdfSource {
     let sizeTimer;
     let scrollFrame;
 
-    const resize = new ResizeObserver(() => {
-      clearTimeout(sizeTimer);
-      sizeTimer = setTimeout(() => {
-        for (const record of mounted) this.#request(record);
-      }, 100);
-    });
-
     const reconcile = () => {
       if (closed) return;
       const viewport = root.getBoundingClientRect();
       const center = (viewport.top + viewport.bottom) / 2;
-      const closest = [...nearby].map((record) => {
+      // A collapsed pane may still have edge intersections with fixed-width
+      // pages. A zero-area scroll root has no canvases to keep mounted.
+      const reachable = viewport.width > 0 && viewport.height > 0 ? nearby : [];
+      const closest = Array.from(reachable, (record) => {
         const { top, bottom } = record.entry.element.getBoundingClientRect();
         return { record, distance: Math.max(top - center, center - bottom, 0) };
       }).sort((a, b) => a.distance - b.distance)
@@ -129,6 +125,12 @@ export class PdfSource {
         this.#request(record);
       }
     };
+
+    const resize = new ResizeObserver(() => {
+      clearTimeout(sizeTimer);
+      sizeTimer = setTimeout(reconcile, 100);
+    });
+    resize.observe(root);
 
     const observer = new IntersectionObserver((updates) => {
       for (const update of updates) {
