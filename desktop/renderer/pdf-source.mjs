@@ -81,6 +81,22 @@ export class PdfSource {
     return { n: number, w: width, h: height };
   }
 
+  async pageTextBounds(number, rects) {
+    const pdf = await this.#document();
+    const viewport = pageViewport(await pdf.getPage(number));
+    const unit = (point, length) => Math.max(0, Math.min(1, point / length));
+    return rects.map((rect) => {
+      if (!Array.isArray(rect) || rect.length !== 4 || !rect.every(Number.isFinite)) return null;
+      const [x1, y1] = viewport.convertToViewportPoint(rect[0], rect[1]);
+      const [x2, y2] = viewport.convertToViewportPoint(rect[2], rect[3]);
+      const left = unit(Math.min(x1, x2), viewport.width);
+      const top = unit(Math.min(y1, y2), viewport.height);
+      const right = unit(Math.max(x1, x2), viewport.width);
+      const bottom = unit(Math.max(y1, y2), viewport.height);
+      return left < right && top < bottom ? [left, top, right, bottom] : null;
+    });
+  }
+
   observe(root, entries) {
     if (this.#destroyed) return () => {};
     const records = new Map(Array.from(entries, (entry) => [

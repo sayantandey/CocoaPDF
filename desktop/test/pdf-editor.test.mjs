@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as lib from '@cantoo/pdf-lib';
+import { collectEditFonts } from '../renderer/pdf-editor-fonts.mjs';
 import {
   inspectEditablePdf, isOriginalDraft, originalPages, pagePoint, revisePages, writeEditedPdf,
 } from '../renderer/pdf-edit-model.mjs';
@@ -51,6 +52,42 @@ test('draft edits are immutable and never remove the last page', () => {
   assert.throws(() => revisePages(originalPages(1), 1, { kind: 'remove' }), /at least one page/);
   assert.equal(isOriginalDraft(pages, 3), true);
   assert.equal(isOriginalDraft(moved, 3), false);
+});
+
+test('revising a text run replaces its draft entry and returning to the source clears it', () => {
+  const original = originalPages(2);
+  const replace = (pages, text, fontId) => revisePages(pages, 1, {
+    kind: 'replace-text',
+    replacement: { id: '0:60', original: 'Draft 3', text, fontId },
+  });
+  const changed = replace(original, 'Draft 4');
+  const removed = replace(changed, '');
+  assert.deepEqual(changed[0].replacements, [{ id: '0:60', original: 'Draft 3', text: 'Draft 4' }]);
+  assert.equal(removed[0].replacements[0].text, '');
+  assert.equal(removed[1], original[1]);
+  assert.equal(replace(changed, 'Draft 4'), changed);
+  assert.deepEqual(replace(removed, 'Draft 3'), original);
+  assert.throws(() => replace(changed, 'two\nlines'), /single line/);
+  assert.throws(() => replace(changed, 'Draft 5', '../font.ttf'), /valid font/);
+});
+
+test('fallback font transport reads only selected faces and retains full-embedding flags', async () => {
+  const cache = new Map();
+  const seen = [];
+  const desktop = {
+    async readFont(id) {
+      seen.push(id);
+      return { bytes: Uint8Array.of(1, 2, 3), allowSubset: id === 'system:test' };
+    },
+  };
+  const pages = [{ replacements: [{ fontId: 'system:test' }, {}, { fontId: 'system:test' }] }];
+  assert.equal((await collectEditFonts(pages, cache, desktop))[0].noSubsetting, false);
+  await collectEditFonts(pages, cache, desktop);
+  assert.deepEqual(seen, ['system:test']);
+  const fallback = [{ replacements: [{ fontId: 'bundled:test' }] }];
+  assert.equal((await collectEditFonts(fallback, cache, desktop))[0].noSubsetting, true);
+  assert.deepEqual([...cache.keys()], ['bundled:test']);
+  assert.deepEqual(await collectEditFonts(originalPages(1), cache, desktop), []);
 });
 
 test('viewer coordinates stay aligned with rotated cropped pages', () => {

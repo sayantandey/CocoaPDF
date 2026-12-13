@@ -8,6 +8,8 @@ contextBridge.exposeInMainWorld('cocoaDesktop', {
   cancel: (id) => ipcRenderer.invoke('desktop:cancel', id),
   sample: (name) => ipcRenderer.invoke('desktop:sample', name),
   save: (filename, bytes) => ipcRenderer.invoke('desktop:save', filename, bytes),
+  listFonts: () => ipcRenderer.invoke('desktop:font-list'),
+  readFont: (id) => ipcRenderer.invoke('desktop:font-read', id),
   copy: (text) => ipcRenderer.invoke('desktop:copy', text),
   onProgress(callback) {
     if (typeof callback !== 'function') throw new TypeError('Expected a CocoaPDF progress handler.');

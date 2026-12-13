@@ -68,6 +68,12 @@ function resolveResource(url, directories) {
     file = path.join(directories.dompurify, 'purify.es.mjs');
   } else if (pathname === '/vendor/pdf-lib/pdf-lib.esm.min.mjs') {
     file = path.join(directories.pdfLib, 'pdf-lib.esm.min.js');
+  } else if (pathname === '/vendor/fontkit/fontkit.mjs' && directories.fontkit) {
+    return {
+      file: path.join(directories.fontkit, 'fontkit.umd.min.js'),
+      contentType,
+      fontkitModule: true,
+    };
   } else {
     return null;
   }
@@ -80,7 +86,11 @@ function resourceHandler(directories) {
     const resource = resolveResource(request.url, directories);
     if (!resource) return new Response(null, { status: 404, headers });
     try {
-      return new Response(await readFile(resource.file), {
+      let body = await readFile(resource.file);
+      // The standalone Fontkit build includes its dependencies. Expose only
+      // that fixed asset as an ES module for the PDF editor's worker.
+      if (resource.fontkitModule) body = Buffer.concat([body, Buffer.from('\nexport default fontkit;\n')]);
+      return new Response(body, {
         headers: { ...headers, 'Content-Type': resource.contentType },
       });
     } catch {
