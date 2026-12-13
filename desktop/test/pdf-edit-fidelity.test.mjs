@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { dirname, join, sep } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import fontkit from '@cantoo/fontkit';
 import * as lib from '@cantoo/pdf-lib';
@@ -10,7 +10,8 @@ import * as editor from '../renderer/pdf-edit-model.mjs';
 
 const require = createRequire(import.meta.url);
 const pdfjsDirectory = dirname(require.resolve('pdfjs-dist/package.json'));
-const standardFontDataUrl = join(pdfjsDirectory, 'standard_fonts') + sep;
+// PDF.js requires a trailing slash even when its Node backend reads a path.
+const standardFontDataUrl = join(pdfjsDirectory, 'standard_fonts') + '/';
 const name = lib.PDFName.of;
 const initialText = 'Release 12.450';
 const replacementText = 'Release 7.0';
