@@ -1,6 +1,6 @@
 {
   "name": "cocoapdf-desktop",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "Local PDF conversion and evidence review",
   "author": "Sayantan Dey",
@@ -17,6 +17,7 @@
     "package:dir": "electron-builder --config electron-builder.yml --dir"
   },
   "dependencies": {
+    "@cantoo/fontkit": "2.0.12",
     "@cantoo/pdf-lib": "2.11.1",
     "dompurify": "3.5.1",
     "pdfjs-dist": "6.5.438"

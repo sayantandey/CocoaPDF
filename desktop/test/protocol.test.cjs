@@ -10,6 +10,7 @@ const directories = {
   pdfjs: path.resolve('pdfjs'),
   dompurify: path.resolve('purify'),
   pdfLib: path.resolve('pdf-editing-library'),
+  fontkit: path.dirname(require.resolve('@cantoo/fontkit')),
 };
 const origin = 'cocoapdf://desktop';
 
@@ -40,10 +41,20 @@ test('the scheme exposes neither local files nor unrestricted vendor files', () 
     origin + '/vendor/pdfjs/build/%2fnot-app.mjs',
     origin + '/vendor/dompurify/other.mjs',
     origin + '/vendor/pdf-lib/pdf-lib.js',
+    origin + '/vendor/fontkit/other.mjs',
     origin + '/index.html?file=/tmp/demo.pdf',
   ]) {
     assert.equal(resolveResource(url, directories), null, url);
   }
+});
+
+test('the font worker gets only the standalone Fontkit ES module', async () => {
+  const handle = resourceHandler(directories);
+  const response = await handle(new Request(origin + '/vendor/fontkit/fontkit.mjs'));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'text/javascript; charset=utf-8');
+  assert.match(await response.text(), /export default fontkit;\s*$/);
+  assert.equal((await handle(new Request(origin + '/vendor/fontkit/main.cjs'))).status, 404);
 });
 
 test('the actual entry response delivers restrictive offline headers', async () => {

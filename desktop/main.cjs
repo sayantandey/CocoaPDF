@@ -6,6 +6,7 @@ const { randomUUID } = require('node:crypto');
 const path = require('node:path');
 const { ENTRY_URL, SCHEME, resourceHandler } = require('./app-protocol.cjs');
 const { engineCommand, runEngine, validatedPDF } = require('./native-engine.cjs');
+const { createFontLibrary } = require('./font-library.cjs');
 const { smokeTest } = require('./smoke.cjs');
 
 const smoke = process.argv.includes('--desktop-smoke') || process.env.COCOAPDF_DESKTOP_SMOKE === '1';
@@ -91,6 +92,9 @@ async function saveExport(filename, bytes) {
 
 function registerBridge() {
   const command = engineCommand({ packaged: app.isPackaged, resources: process.resourcesPath, repository });
+  const fonts = createFontLibrary({
+    bundledDirectory: path.join(app.isPackaged ? process.resourcesPath : __dirname, 'fonts'),
+  });
   let probePromise;
   ipcMain.handle('desktop:probe', (event) => {
     guardSender(event);
@@ -139,6 +143,14 @@ function registerBridge() {
   ipcMain.handle('desktop:save', (event, filename, bytes) => {
     guardSender(event);
     return saveExport(filename, bytes);
+  });
+  ipcMain.handle('desktop:font-list', (event) => {
+    guardSender(event);
+    return fonts.listFonts();
+  });
+  ipcMain.handle('desktop:font-read', (event, id) => {
+    guardSender(event);
+    return fonts.readFont(id);
   });
   ipcMain.handle('desktop:copy', (event, text) => {
     guardSender(event);
@@ -211,6 +223,7 @@ app.whenReady().then(async () => {
     pdfjs: path.dirname(require.resolve('pdfjs-dist/package.json')),
     dompurify: path.dirname(require.resolve('dompurify')),
     pdfLib: path.join(__dirname, 'node_modules', '@cantoo', 'pdf-lib', 'dist'),
+    fontkit: path.join(__dirname, 'node_modules', '@cantoo', 'fontkit', 'dist'),
   }));
   appSession.webRequest.onBeforeRequest({
     urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*', 'file://*/*'],

@@ -100,6 +100,9 @@
 .pdf-edit-field { display: grid; gap: 4px; margin: 9px 0; }
 .pdf-edit-size { grid-template-columns: 1fr minmax(72px, auto); align-items: center; }
 .pdf-edit-tip { color: var(--mut); margin: 8px 0 0; font-size: 11px; }
+.pdf-edit-replace .inp { min-width: 0; width: 100%; }
+.pdf-edit-replace button { margin-top: 9px; }
+.pdf-edit-fidelity { overflow-wrap: anywhere; }
 
 .pdf-edit-preview {
   min-width: 0;
@@ -130,6 +133,7 @@
 }
 
 .pdf-edit-sheet {
+  position: relative;
   width: min(100%, var(--pdf-edit-width));
   aspect-ratio: var(--pdf-edit-aspect);
   background: white;
@@ -141,6 +145,31 @@
 .pdf-edit-paper,
 .pdf-edit-paper canvas { display: block; width: 100%; height: 100%; }
 .pdf-edit-placing .pdf-edit-paper canvas { cursor: crosshair; }
+
+.pdf-edit-targets {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.pdf-edit-target {
+  position: absolute;
+  pointer-events: auto;
+  cursor: text;
+  border: 1px solid transparent;
+  border-radius: 2px;
+}
+
+.pdf-edit-target:hover,
+.pdf-edit-target:focus-visible {
+  border-color: #2e6ae6;
+  background: rgb(46 106 230 / 9%);
+}
+
+.pdf-edit-target[aria-pressed="true"] {
+  border-color: #8a4f32;
+  background: rgb(138 79 50 / 14%);
+}
 
 .pdf-edit-details {
   border-top: 1px solid var(--line);

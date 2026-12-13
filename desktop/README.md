@@ -19,12 +19,21 @@ reopened from the session library. **Page layout** shows the source appearance
 alongside the semantic review. The semantic HTML and Markdown exports reflow
 the recovered content.
 
-**Edit PDF (experimental)** is a separate workspace for page order, rotation,
-removal, and adding text. Save the edited PDF through the system dialog, which
-suggests an edited copy. Text additions are overlays. They leave the underlying
-text intact, and removed pages remain recoverable. Use a dedicated redaction
-tool to permanently remove content. The editor refuses signed and encrypted PDFs.
-PDF actions remain inert inside the editor.
+**Edit PDF (experimental)** lets you select text on the page and replace a
+character, a word, or an editable run. The editor updates the PDF text directly
+and keeps the original font and placement where its glyphs are available. If a
+glyph is missing, choose an embeddable system font or the bundled Liberation
+family. Preview the change before saving. The editor refuses unsupported text
+layouts, scanned text, and signed or encrypted PDFs.
+
+You can still reorder, rotate, or remove pages and add separate text labels.
+**Save edited PDF** suggests a copy. Reopen the saved file to convert its edited
+text. Incremental saves keep earlier revisions recoverable, including replaced
+text and removed pages. PDF actions remain inert inside the editor.
+
+Liberation fonts are bundled under the SIL Open Font License 1.1, which permits
+embedding in commercial documents. For system fonts, CocoaPDF checks the
+font's embedding flags. The installed font's license also applies.
 
 ## Download installers
 
@@ -61,7 +70,8 @@ Development uses the repository's `.venv` if present and otherwise uses
 `python3` on macOS or Linux and `python` on Windows. Set
 `COCOAPDF_DESKTOP_PYTHON` to choose another interpreter. The smoke test opens
 the app, converts a bundled PDF, and checks the source raster, overlays, review
-tabs, zoom, page layout, export controls, and PDF editing.
+tabs, zoom, page layout, export controls, and PDF editing. The editor tests also
+reopen edited PDFs to compare extracted text and the pixels around the edit.
 
 ## Build an installer
 

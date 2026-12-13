@@ -93,6 +93,41 @@ async function checkRenderer() {
   const editedCanvas = () => find('.pdf-edit-paper canvas');
   const editorAction = (action) => '[data-pdf-edit-action="' + action + '"]';
   await waitFor(() => hasInk(editedCanvas()) && !find(editorAction('rotate-right'))?.disabled, 'the editable original PDF');
+  const originalRaster = editedCanvas().toDataURL();
+  const runs = find('[data-pdf-edit-run-list]');
+  const heading = () => Array.from(runs.options).find((option) => option.text === 'Tagged Semantics Review');
+  await waitFor(heading, 'editable text from the tagged PDF');
+  runs.value = heading().value;
+  runs.dispatchEvent(new Event('change', { bubbles: true }));
+  const replacement = find('[data-pdf-edit-replacement]');
+  const enterReplacement = (value) => {
+    replacement.value = value;
+    replacement.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  enterReplacement('Tagged Semantics Reviex');
+  await waitFor(() => find(editorAction('replace-text'))?.disabled === false, 'an editable source character');
+  choose(editorAction('replace-text'));
+  await waitFor(() => hasInk(editedCanvas()) && editedCanvas().toDataURL() !== originalRaster
+    && !find(editorAction('save'))?.disabled, 'a visible character replacement in the original PDF font');
+  choose(editorAction('undo'));
+  await waitFor(() => hasInk(editedCanvas()) && editedCanvas().toDataURL() === originalRaster
+    && find(editorAction('save'))?.disabled, 'exact raster restoration after undoing a text edit');
+
+  const fontPicker = find('[data-pdf-edit-font]');
+  const fallback = () => Array.from(fontPicker.options)
+    .find((option) => option.value.startsWith('bundled:') && option.text === 'Liberation Sans Regular');
+  await waitFor(fallback, 'an offline embeddable fallback font');
+  enterReplacement('Ťagged Semantics Review');
+  fontPicker.value = fallback().value;
+  fontPicker.dispatchEvent(new Event('change', { bubbles: true }));
+  await waitFor(() => find(editorAction('replace-text'))?.disabled === false, 'a replacement with a fallback face');
+  choose(editorAction('replace-text'));
+  await waitFor(() => hasInk(editedCanvas()) && editedCanvas().toDataURL() !== originalRaster
+    && !find(editorAction('save'))?.disabled, 'an embedded fallback glyph rendered in the edited PDF');
+  choose(editorAction('undo'));
+  await waitFor(() => hasInk(editedCanvas()) && editedCanvas().toDataURL() === originalRaster
+    && find(editorAction('save'))?.disabled, 'undoing the fallback font edit');
+
   choose(editorAction('rotate-right'));
   await waitFor(() => editedCanvas()?.width > editedCanvas()?.height
     && !find(editorAction('save'))?.disabled, 'a real rotated PDF revision');
@@ -122,7 +157,7 @@ async function smokeTest(window) {
     if (screenshot.isEmpty()) throw new Error('The native window did not produce a screenshot.');
     await writeFile(imageFile, screenshot.toPNG());
   }
-  console.log('Desktop smoke passed: PDF conversion, zoom, page layout, document tabs, export controls and PDF editing', versions);
+  console.log('Desktop smoke passed: conversion, review, document tabs, PDF text replacement, font embedding and page editing', versions);
 }
 
 module.exports = { smokeTest };
