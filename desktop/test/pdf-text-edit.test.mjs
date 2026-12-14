@@ -139,6 +139,56 @@ test('inserts a character within one word without moving the next text run', asy
   unchangedBounds(run(page, 'Following').bounds, following.bounds);
 });
 
+test('long edits restore all text spacing, scale, rise and cursor for consecutive lines', async () => {
+  const { doc } = await fixture(`BT /Source 14 Tf 0.35 Tc 2 Tw 83 Tz 1.5 Ts 22 TL
+1 0 0 1 19 211 Tm [(Line) -35 ( one)] TJ (Next word) Tj (Next line) ' ET`);
+  const page = doc.getPage(0);
+  const selected = run(page, 'Line one');
+  const following = run(page, 'Next word');
+  const nextLine = run(page, 'Next line');
+  const [report] = await replacePageTextRuns(lib, page, [
+    { id: selected.id, original: selected.text, text: 'Revised edition' },
+  ]);
+  assert.ok(report.scaleX < 0.72 && report.scaleY < 1);
+  const saved = await lib.PDFDocument.load(await doc.save());
+  const updated = saved.getPage(0);
+  unchangedBounds(run(updated, 'Next word').bounds, following.bounds);
+  unchangedBounds(run(updated, 'Next line').bounds, nextLine.bounds);
+  const fitted = run(updated, 'Revised edition');
+  assert.ok(Math.abs(fitted.bounds[2] - selected.bounds[2]) < 0.0001);
+});
+
+test('a long edit cannot borrow the gap or shift the second column of one TJ', async () => {
+  const { doc } = await fixture('BT /Source 15 Tf 25 150 Td [(Left) -2000 (Right)] TJ (Tail) Tj ET');
+  const page = doc.getPage(0);
+  const selected = run(page, 'LeftRight');
+  const following = run(page, 'Tail');
+  const replacement = { id: selected.id, original: selected.text };
+  const contents = readContents(page);
+  await assert.rejects(replacePageTextRuns(lib, page, [{ ...replacement, text: 'OtherBoth' }]), /columns/);
+  await assert.rejects(replacePageTextRuns(lib, page, [{ ...replacement, text: 'ImpossibleWidthRight' }]),
+    { code: 'TEXT_TOO_WIDE' });
+  assert.equal(readContents(page), contents);
+  await replacePageTextRuns(lib, page, [{ ...replacement, text: 'LongerRight' }]);
+  const right = run(page, 'Right');
+  unchangedBounds([right.bounds[2]], [selected.bounds[2]]);
+  unchangedBounds(run(page, 'Tail').bounds, following.bounds);
+});
+
+test('a 1024-character replacement fits without truncation and rejects one more character', async () => {
+  const source = 'a'.repeat(512);
+  const { doc } = await fixture(`BT /Source 0.8 Tf 18 160 Td (${source}) Tj (End) Tj ET`);
+  const page = doc.getPage(0);
+  const selected = run(page, source);
+  const following = run(page, 'End');
+  const text = 'b'.repeat(1024);
+  const replacement = { id: selected.id, original: source, text };
+  await assert.rejects(replacePageTextRuns(lib, page, [{ ...replacement, text: text + 'b' }]), /1024/);
+  await replacePageTextRuns(lib, page, [replacement]);
+  assert.equal(run(page, text).text, text);
+  unchangedBounds(run(page, 'End').bounds, following.bounds);
+});
+
 test('refuses ambiguous inline image bytes instead of treating them as editable operators', async () => {
   const { doc } = await fixture('BI /W 1 /H 1 /BPC 8 /CS /G ID x EI BT /Source 14 Tf (Uncertain) Tj ET');
   const details = inspectPageTextRuns(lib, doc.getPage(0));

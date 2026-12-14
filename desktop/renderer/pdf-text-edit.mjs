@@ -1,9 +1,10 @@
 import { fontCodec } from './pdf-edit-font-codec.mjs';
+import { sourceScriptText } from './pdf-shaped-text.mjs';
 import { textOperations } from './pdf-text-edit-parser.mjs';
 
 const MAX_PAGE_BYTES = 8 * 1024 * 1024;
 const MAX_RUNS = 700;
-export const MAX_REPLACEMENT_CHARACTERS = 256;
+export const MAX_REPLACEMENT_CHARACTERS = 1024;
 const noText = 'This page has no supported editable text. Existing text in images, forms or complex fonts may be unavailable.';
 const unsupported = 'This page uses drawing instructions the experimental text editor cannot safely change.';
 const identity = [1, 0, 0, 1, 0, 0];
@@ -125,8 +126,8 @@ function pageRuns(lib, page) {
   const runs = [];
   let masked = 0;
   let inText = false;
-  let matrix = identity;
   let line = identity;
+  let lineAdvance = 0;
   let positioned = false;
   let state = { ctm: identity, font: null, size: 0, scale: 1, characterSpace: 0, wordSpace: 0, leading: 0, rise: 0, mode: 0 };
 
@@ -143,7 +144,7 @@ function pageRuns(lib, page) {
 
   function nextLine(x, y) {
     line = translate(line, x, y);
-    matrix = line;
+    lineAdvance = 0;
     positioned = true;
   }
 
@@ -168,18 +169,19 @@ function pageRuns(lib, page) {
       positioned = false;
       return;
     }
-    const content = text.glyphs.map((glyph) => glyph.text).join('');
+    const decoded = text.glyphs.map((glyph) => glyph.text).join('');
+    const content = standaloneText(decoded) ? decoded : sourceScriptText(decoded);
     if (runs.length < MAX_RUNS && !masked && positioned && state.mode >= 0 && state.mode <= 2
-        && content.trim() && [...content].length <= MAX_REPLACEMENT_CHARACTERS && text.advance > 0 && standaloneText(content)) {
-      const bounds = boundsFor(page, matrix, codec, text, state);
+        && content?.trim() && [...content].length <= MAX_REPLACEMENT_CHARACTERS && text.advance > 0) {
+      const bounds = boundsFor(page, translate(line, lineAdvance, 0), codec, text, state);
       if (bounds) {
         const details = { id: `${stream}:${instruction.start}`, text: content, fontName: codec.fullName,
           fontFamily: codec.family, fontStyle: codec.style, fontWeight: codec.weight, fontItalic: codec.italic,
           bounds, editable: true };
-        runs.push({ ...text, codec, state, stream, prefix, instruction, details });
+        runs.push({ ...text, codec, state, stream, prefix, instruction, details, lineAdvance });
       }
     }
-    matrix = translate(matrix, text.advance * state.size * state.scale / 1000, 0);
+    lineAdvance += text.advance * state.size * state.scale / 1000;
   }
 
   for (const [stream, { bytes }] of streams.entries()) {
@@ -201,7 +203,7 @@ function pageRuns(lib, page) {
           if (!(gs instanceof lib.PDFDict) || gs.has(lib.PDFName.of('Font'))) state = { ...state, font: null };
           break;
         }
-        case 'BT': inText = true; matrix = identity; line = identity; positioned = true; break;
+        case 'BT': inText = true; line = identity; lineAdvance = 0; positioned = true; break;
         case 'ET': inText = false; break;
         case 'Tf': setFont(args[0], args[1]?.kind === 'number' ? args[1].value : undefined); break;
         case 'Tc': state = { ...state, characterSpace: values(1)[0] }; break;
@@ -210,7 +212,7 @@ function pageRuns(lib, page) {
         case 'Tr': state = { ...state, mode: values(1)[0] }; break;
         case 'Ts': state = { ...state, rise: values(1)[0] }; break;
         case 'TL': state = { ...state, leading: values(1)[0] }; break;
-        case 'Tm': matrix = values(6); line = matrix; positioned = true; break;
+        case 'Tm': line = values(6); lineAdvance = 0; positioned = true; break;
         case 'Td': nextLine(...values(2)); break;
         case 'TD': {
           const [x, y] = values(2);
@@ -280,7 +282,7 @@ function showAtOriginalPositions(glyphs, origin, end, codeSize) {
   }
   for (const glyph of glyphs) {
     move(glyph.start);
-    hex += hexCode(glyph.code, codeSize);
+    hex += hexCode(glyph.code, glyph.codeSize ?? codeSize);
     position += glyph.advance;
   }
   move(end);
@@ -293,9 +295,6 @@ function validateReplacement(replacement) {
   if (typeof id !== 'string' || !/^\d+:\d+$/.test(id) || typeof original !== 'string' || typeof text !== 'string'
       || [...text].length > MAX_REPLACEMENT_CHARACTERS || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text)) {
     throw new PdfTextEditError(`Enter one line of up to ${MAX_REPLACEMENT_CHARACTERS} characters.`);
-  }
-  if (!standaloneText(text)) {
-    throw new PdfTextEditError('The experimental editor cannot safely change text that needs contextual shaping, bidirectional layout or combining marks.');
   }
   return text;
 }
@@ -315,21 +314,118 @@ function textDifference(glyphs, text) {
   return { first, last, middle };
 }
 
-async function replacementOperators(run, replacement, pageFont, getFallbackFont) {
-  const { codec, glyphs, state, advance, prefix } = run;
-  const { text, fontId } = replacement;
-  let { first, last, middle } = textDifference(glyphs, text);
+// Divide a TJ operand at large positioning jumps. Two columns can share a
+// single text operator, but the empty gutter is never extra room for an edit.
+function hasGap(glyphs, index) {
+  if (index <= 0 || index >= glyphs.length) return false;
+  const previous = glyphs[index - 1];
+  return Math.abs(glyphs[index].start - previous.start - previous.advance) > 500;
+}
+
+function fitScales(advance, available, verticalLimit = 1) {
+  if (!Number.isFinite(advance) || advance < 0 || available < 0 || (advance && available === 0)) {
+    throw new PdfTextEditError('The source spacing cannot be fitted safely.');
+  }
+  // Moderate reductions preserve the source point size. For longer text,
+  // reduce the font size as well, limiting distortion of the glyphs.
+  const scaleX = Math.min(1, verticalLimit, advance ? available / advance : 1);
+  const scaleY = Math.min(1, verticalLimit, Math.max(0.55, scaleX / 0.82));
+  if (scaleX < 0.40 || scaleY < 0.55) {
+    throw new PdfTextEditError('The replacement is too wide or tall to keep readable in this space. Shorten it or choose a different font.', 'TEXT_TOO_WIDE');
+  }
+  return { scaleX, scaleY };
+}
+
+function fitSpan(run, first, last, middle, encoded) {
+  const { glyphs, codec, advance } = run;
+  const position = (index) => glyphs[index]?.start ?? advance;
+  const word = (index) => /^\S/u.test(glyphs[index]?.text ?? '');
+  const keep = (index, nextKept) => {
+    const glyph = glyphs[index];
+    const spacing = nextKept ? position(index + 1) - glyph.start - glyph.advance : 0;
+    return { font: null, hex: hexCode(glyph.code, glyph.codeSize ?? codec.codeSize),
+      advance: glyph.advance, width: glyph.width, spacing };
+  };
+  // Word and character spacing move the cursor even after the last glyph.
+  // Fit to the painted extent, then restore the cursor by its full advance.
+  const width = () => {
+    let cursor = 0;
+    let right = 0;
+    for (const item of encoded) {
+      if (cursor < -1e-7) throw new PdfTextEditError('The source spacing cannot be fitted safely.');
+      right = Math.max(right, cursor + item.width);
+      cursor += item.advance + (item.spacing ?? 0);
+    }
+    return right;
+  };
+  const space = () => last === first ? 0 : glyphs[last - 1].start + glyphs[last - 1].width - position(first);
+  const insertion = first === last;
+  const followsWord = /\S$/u.test(middle || glyphs[first - 1]?.text || '');
+  const extendRight = (end) => {
+    while (last < end) {
+      encoded.push(keep(last, last + 1 < end));
+      last++;
+    }
+  };
+  const extendLeft = (start) => {
+    const kept = [];
+    for (let i = start; i < first; i++) kept.push(keep(i, i + 1 < first));
+    encoded.unshift(...kept);
+    first = start;
+  };
+  // A short edit in the middle of a word must not leave a phantom space.
+  // For insertions, first try fitting just the affected word.
+  if ((followsWord && space() - width() > 10) || insertion || width() * 0.72 > space()) {
+    let end = last;
+    while (word(end) && !hasGap(glyphs, end)) end++;
+    extendRight(end);
+  }
+  if (width() * 0.72 > space()) {
+    let start = first;
+    while (start > 0 && word(start - 1) && !hasGap(glyphs, start)) start--;
+    extendLeft(start);
+  }
+  if (width() * 0.72 > space()) {
+    // If one word would become too condensed, scale the continuous selection
+    // uniformly. Preserve kerning within the unmodified prefix and suffix.
+    let start = first;
+    let end = last;
+    while (start > 0 && !hasGap(glyphs, start)) start--;
+    while (end < glyphs.length && !hasGap(glyphs, end)) end++;
+    extendLeft(start);
+    extendRight(end);
+  }
+  for (let index = first + 1; index < last; index++) {
+    if (hasGap(glyphs, index)) throw new PdfTextEditError('Edit one group of text at a time to preserve the gap between columns.');
+  }
+  const naturalWidth = encoded.reduce((sum, item) => sum + item.advance + (item.spacing ?? 0), 0);
+  return { first, last, left: position(first), naturalWidth, ...fitScales(width(), space()) };
+}
+
+async function encodeText(run, middle, fontId, pageFont, getFallbackFont) {
+  const { codec, state } = run;
+  const original = (glyph) => ({
+    font: null,
+    hex: hexCode(glyph.code, glyph.codeSize ?? codec.codeSize),
+    width: glyph.width,
+    advance: glyphAdvance(glyph, state),
+  });
+  const native = codec.encode(middle);
+  if (native) return native.map(original);
+
   let fallback;
   let fallbackCharacters;
-
-  async function encode(character) {
-    const original = codec.encode(character);
-    if (original?.length === 1) {
-      const [glyph] = original;
-      return { font: null, hex: hexCode(glyph.code, codec.codeSize), advance: glyphAdvance(glyph, state) };
+  const encoded = [];
+  for (let offset = 0; offset < middle.length;) {
+    const character = String.fromCodePoint(middle.codePointAt(offset));
+    const glyph = codec.encodePrefix ? codec.encodePrefix(middle, offset) : codec.encode(character)?.[0];
+    if (glyph) {
+      encoded.push(original(glyph));
+      offset += glyph.text.length;
+      continue;
     }
-    if (!fontId || typeof getFallbackFont !== 'function') {
-      throw new PdfTextEditError('The original font cannot draw one or more replacement characters. Choose a replacement font for these characters.', 'FONT_REQUIRED');
+    if (!fontId || !getFallbackFont) {
+      throw new PdfTextEditError('The original font cannot draw one or more replacement characters.', 'FONT_REQUIRED');
     }
     if (!fallback) {
       fallback = await getFallbackFont(fontId, run.details);
@@ -340,76 +436,121 @@ async function replacementOperators(run, replacement, pageFont, getFallbackFont)
       throw new PdfTextEditError('The chosen font cannot draw one or more replacement characters.', 'FONT_REQUIRED');
     }
     const hex = fallback.encodeText(character).asString();
-    const glyph = { width: fallback.widthOfTextAtSize(character, 1000), space: hex === '20' };
-    return { font: pageFont(fallback), hex, advance: glyphAdvance(glyph, state) };
+    const metrics = { width: fallback.widthOfTextAtSize(character, 1000), space: hex === '20' };
+    encoded.push({ font: pageFont(fallback), hex, width: metrics.width, advance: glyphAdvance(metrics, state) });
+    offset += character.length;
   }
+  return encoded;
+}
 
-  const encoded = [];
-  for (const character of middle) encoded.push(await encode(character));
-  const position = (index) => glyphs[index]?.start ?? advance;
-  const keep = (index, nextKept) => {
-    const glyph = glyphs[index];
-    const spacing = nextKept ? position(index + 1) - glyph.start - glyph.advance : 0;
-    return { font: null, hex: hexCode(glyph.code, codec.codeSize), advance: glyph.advance, spacing };
-  };
-  let left = position(first);
-  let right = position(last);
-  const width = () => encoded.reduce((sum, item) => sum + item.advance + (item.spacing ?? 0), 0);
-  const followsWord = /\S$/u.test(middle || glyphs[first - 1]?.text || '');
-  const insideWord = (index) => /^\S/u.test(glyphs[index]?.text ?? '');
-  const insertion = first === last;
-
-  // Preserve a following word's anchor. Within the edited word, a shortened
-  // span would leave a visible gap and PDF readers could infer a false space.
-  // Include that word's suffix and compensate after the word instead.
-  if ((followsWord && right - left - width() > 10) || insertion) {
-    while (insideWord(last)) {
-      encoded.push(keep(last, insideWord(last + 1)));
-      last++;
-    }
-    right = position(last);
+async function replacementOperators(run, replacement, pageFont, { getFallbackFont, shapeText }) {
+  const { codec, glyphs, state, advance, prefix } = run;
+  const { text, fontId } = replacement;
+  // A shaped source can map multiple code points to a single cluster. Never
+  // split it by comparing an arbitrary prefix or suffix with the replacement.
+  const diff = standaloneText(run.details.text)
+    ? textDifference(glyphs, text)
+    : { first: 0, last: glyphs.length, middle: text };
+  if (!standaloneText(text)) {
+    return shapedOperators(run, diff, fontId, pageFont, shapeText);
   }
-  if (insertion && width() * 0.72 > right - left) {
-    const oldFirst = first;
-    while (first > 0 && insideWord(first - 1)) first--;
-    const kept = Array.from({ length: oldFirst - first }, (_, index) => keep(first + index, first + index + 1 < oldFirst));
-    encoded.unshift(...kept);
-    left = position(first);
-  }
-  const naturalWidth = width();
-  if (naturalWidth * 0.72 > right - left + 1e-7 || !Number.isFinite(naturalWidth) || naturalWidth < 0) {
-    throw new PdfTextEditError('The replacement is too wide for the original text position. Shorten it to keep neighboring content in place.');
-  }
-
-  const scale = naturalWidth ? Math.min(1, (right - left) / naturalWidth) : 1;
+  const encoded = await encodeText(run, diff.middle, fontId, pageFont, getFallbackFont);
+  const { first, last, left, naturalWidth, scaleX, scaleY } = fitSpan(run, diff.first, diff.last, diff.middle, encoded);
   const lines = [prefix, showAtOriginalPositions(glyphs.slice(0, first), 0, left, codec.codeSize)];
   const originalFont = '/' + state.font.name;
   let font = originalFont;
   let hex = '';
   function flush() {
-    if (hex) lines.push(`<${hex}> Tj`);
+    if (hex) lines.push('<' + hex + '> Tj');
     hex = '';
   }
-  if (scale !== 1) lines.push(`${pdfNumber(state.scale * scale * 100)} Tz`);
+  const fitSize = state.size * scaleY;
+  if (scaleY !== 1) {
+    lines.push(originalFont + ' ' + pdfNumber(fitSize) + ' Tf');
+    if (state.characterSpace) lines.push(pdfNumber(state.characterSpace * scaleY) + ' Tc');
+    if (state.wordSpace) lines.push(pdfNumber(state.wordSpace * scaleY) + ' Tw');
+  }
+  if (scaleX !== scaleY) lines.push(pdfNumber(state.scale * scaleX / scaleY * 100) + ' Tz');
   for (const item of encoded) {
     const name = item.font ?? originalFont;
     if (name !== font) {
       flush();
       font = name;
-      lines.push(`${font} ${pdfNumber(state.size)} Tf`);
+      lines.push(font + ' ' + pdfNumber(fitSize) + ' Tf');
     }
     hex += item.hex;
     if (Math.abs(item.spacing ?? 0) >= 1e-7) {
       flush();
-      lines.push(`[${pdfNumber(-item.spacing)}] TJ`);
+      lines.push('[' + pdfNumber(-item.spacing) + '] TJ');
     }
   }
   flush();
-  if (font !== originalFont) lines.push(`${originalFont} ${pdfNumber(state.size)} Tf`);
-  if (scale !== 1) lines.push(`${pdfNumber(state.scale * 100)} Tz`);
-  lines.push(showAtOriginalPositions(glyphs.slice(last), left + naturalWidth * scale, advance, codec.codeSize));
-  // Preserve token separation even when neighboring operators had no spaces.
-  return '\n' + lines.filter(Boolean).join('\n') + '\n';
+  if (font !== originalFont || scaleY !== 1) lines.push(originalFont + ' ' + pdfNumber(state.size) + ' Tf');
+  if (scaleY !== 1 && state.characterSpace) lines.push(pdfNumber(state.characterSpace) + ' Tc');
+  if (scaleY !== 1 && state.wordSpace) lines.push(pdfNumber(state.wordSpace) + ' Tw');
+  if (scaleX !== scaleY) lines.push(pdfNumber(state.scale * 100) + ' Tz');
+  lines.push(showAtOriginalPositions(glyphs.slice(last), left + naturalWidth * scaleX, advance, codec.codeSize));
+  return { output: '\n' + lines.filter(Boolean).join('\n') + '\n', scaleX, scaleY, shaped: false };
+}
+
+async function shapedOperators(run, { first, last, middle }, fontId, pageFont, shapeText) {
+  const { codec, glyphs, state, advance, prefix } = run;
+  if (!fontId || !shapeText) {
+    throw new PdfTextEditError('Select an embeddable font for contextual shaping and combining marks.', 'FONT_REQUIRED');
+  }
+  // Include the complete word for contextual forms, while retaining the
+  // original font and exact positions of words on either side of the edit.
+  while (first > 0 && /\S$/u.test(glyphs[first - 1].text) && !hasGap(glyphs, first)) {
+    middle = glyphs[--first].text + middle;
+  }
+  while (last < glyphs.length && /^\S/u.test(glyphs[last].text) && !hasGap(glyphs, last)) {
+    middle += glyphs[last++].text;
+  }
+  if (first === last) throw new PdfTextEditError('Select a word with room for the shaped replacement.');
+  for (let index = first + 1; index < last; index++) {
+    if (hasGap(glyphs, index)) throw new PdfTextEditError('Choose a continuous text run for contextual shaping.');
+  }
+  const shaped = await shapeText(fontId, middle);
+  const left = glyphs[first].start;
+  const tail = glyphs[last - 1];
+  const available = tail.start + tail.width - left;
+  // Joined letters and marks can extend outside the font advance or below
+  // the source baseline. Fit the ink, moving the baseline only as far as
+  // needed to keep the marks inside the original line box.
+  const ascent = codec.ascent ?? 850;
+  const descent = codec.descent ?? -220;
+  const verticalLimit = (ascent - descent) / (shaped.ascent - shaped.descent);
+  const extent = Math.max(shaped.advance, shaped.inkRight) - shaped.inkLeft;
+  const { scaleX, scaleY } = fitScales(extent, available, verticalLimit);
+  const offset = Math.max(descent - shaped.descent * scaleY, Math.min(0, ascent - shaped.ascent * scaleY));
+  const shift = offset * state.size / 1000;
+  const start = left - shaped.inkLeft * scaleX;
+  const size = state.size * scaleY;
+  const lines = [prefix, showAtOriginalPositions(glyphs.slice(0, first), 0, shift ? left : start, codec.codeSize)];
+  // Font metrics can force a baseline adjustment. Text rise (Ts) would mark
+  // the entire word as a superscript or subscript on conversion. Move the
+  // line temporarily instead. Td resets the cursor to the line origin, so
+  // include all prior text advances, even those in other fonts and sizes.
+  const lineOrigin = -run.lineAdvance * 1000 / (state.size * state.scale);
+  if (shift) {
+    lines.push('0 ' + pdfNumber(shift) + ' Td');
+    lines.push(showAtOriginalPositions([], lineOrigin, start, codec.codeSize));
+  }
+  // Shaping supplies its own advances and mark offsets. Restore every text
+  // state parameter before compensating for the cursor at the end of the run.
+  if (state.characterSpace) lines.push('0 Tc');
+  if (state.wordSpace) lines.push('0 Tw');
+  if (scaleX !== scaleY) lines.push(pdfNumber(state.scale * scaleX / scaleY * 100) + ' Tz');
+  lines.push(pageFont(shaped.font) + ' ' + pdfNumber(size) + ' Tf');
+  lines.push(shaped.operators({ size, rise: state.rise }));
+  lines.push('/' + state.font.name + ' ' + pdfNumber(state.size) + ' Tf');
+  if (state.characterSpace) lines.push(pdfNumber(state.characterSpace) + ' Tc');
+  if (state.wordSpace) lines.push(pdfNumber(state.wordSpace) + ' Tw');
+  if (scaleX !== scaleY) lines.push(pdfNumber(state.scale * 100) + ' Tz');
+  if (shift) lines.push('0 ' + pdfNumber(-shift) + ' Td');
+  const cursor = shift ? lineOrigin : start + shaped.advance * scaleX;
+  lines.push(showAtOriginalPositions(glyphs.slice(last), cursor, advance, codec.codeSize));
+  return { output: '\n' + lines.filter(Boolean).join('\n') + '\n', scaleX, scaleY, shaped: true };
 }
 
 function updatedStream(context, lib, stream, patches) {
@@ -439,8 +580,9 @@ function updatedStream(context, lib, stream, patches) {
   return context.register(result);
 }
 
-export async function replacePageTextRuns(lib, page, replacements, { getFallbackFont } = {}) {
-  if (!replacements.length) return;
+export async function replacePageTextRuns(lib, page, replacements, options = {}) {
+  const reports = [];
+  if (!replacements.length) return reports;
   let data;
   try { data = pageRuns(lib, page); } catch { throw new PdfTextEditError(unsupported); }
   const { streams, runs, all, resources } = data;
@@ -473,11 +615,12 @@ export async function replacePageTextRuns(lib, page, replacements, { getFallback
     }
     edited.add(id);
     if (text === original) continue;
-    const output = await replacementOperators(run, replacement, pageFont, getFallbackFont);
+    const { output, ...fit } = await replacementOperators(run, replacement, pageFont, options);
+    reports.push({ id, ...fit });
     if (!patches.has(run.stream)) patches.set(run.stream, []);
     patches.get(run.stream).push({ instruction: run.instruction, output });
   }
-  if (!patches.size) return;
+  if (!patches.size) return reports;
 
   // Never mutate an existing contents stream, array or resource dictionary:
   // the same object may be inherited by or referenced from another page.
@@ -495,4 +638,5 @@ export async function replacePageTextRuns(lib, page, replacements, { getFallback
     pageResources.set(key('Font'), fonts);
     page.node.set(key('Resources'), pageResources);
   }
+  return reports;
 }

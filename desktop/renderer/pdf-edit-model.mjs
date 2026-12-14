@@ -1,11 +1,14 @@
-import { inspectPageTextRuns, PdfTextEditError, replacePageTextRuns } from './pdf-text-edit.mjs';
+import {
+  inspectPageTextRuns, MAX_REPLACEMENT_CHARACTERS, PdfTextEditError, replacePageTextRuns,
+} from './pdf-text-edit.mjs';
+import { finalizeShapedFonts, PdfShapeError, shapeReplacement } from './pdf-shaped-text.mjs';
 
 const MAX_INPUT_BYTES = 64 * 1024 * 1024;
 const MAX_EDITED_BYTES = 72 * 1024 * 1024;
 const MAX_PAGES = 300;
 const MAX_LABELS = 150;
 const MAX_REPLACEMENTS = 150;
-const MAX_TEXT_LENGTH = 1024;
+export { MAX_REPLACEMENT_CHARACTERS };
 export const MAX_EDIT_FONTS = 4;
 
 export const DEFAULT_TEXT_SIZE = 14;
@@ -97,8 +100,8 @@ function checkLabel(label) {
 function checkReplacement(replacement) {
   const { id, original, text, fontId } = replacement || {};
   if (typeof id !== 'string' || !/^\d+:\d+$/.test(id)
-      || typeof original !== 'string' || !original.length || original.length > MAX_TEXT_LENGTH
-      || typeof text !== 'string' || text.length > MAX_TEXT_LENGTH || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(text)
+      || typeof original !== 'string' || !original.length || [...original].length > MAX_REPLACEMENT_CHARACTERS
+      || typeof text !== 'string' || [...text].length > MAX_REPLACEMENT_CHARACTERS || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(text)
       || !text.isWellFormed()) {
     reject('Choose an editable text run and enter a single line of replacement text.');
   }
@@ -290,7 +293,7 @@ function setPageOrder(lib, doc, keptPages) {
   for (const page of keptPages) page.node.setParent(parent);
 }
 
-export async function writeEditedPdf(lib, bytes, draft, { fontkit, fonts = new Map() } = {}) {
+export async function writeEditedPdf(lib, bytes, draft, { fontkit, fonts = new Map(), fits } = {}) {
   const { doc, pages } = await readEditablePdf(lib, bytes);
   checkDraft(draft, pages.length);
   if (isOriginalDraft(draft, pages.length)) return bytes.slice();
@@ -299,6 +302,13 @@ export async function writeEditedPdf(lib, bytes, draft, { fontkit, fonts = new M
     ? await doc.embedFont(lib.StandardFonts.Helvetica)
     : null;
   const characters = font ? new Set(font.getCharacterSet()) : null;
+  const fitReports = [];
+  const shaping = { lib, document: doc, fontkit, cache: new Map() };
+  const shapeText = (id, text) => {
+    const source = fonts.get(id);
+    if (!source) throw new PdfEditError('Choose an available font to shape this text.', 'FONT_REQUIRED');
+    return shapeReplacement({ ...shaping, fontSource: { ...source, id }, text });
+  };
   const fallbackFonts = new Map();
   const getFallbackFont = async (id) => {
     const source = fonts.get(id);
@@ -324,9 +334,12 @@ export async function writeEditedPdf(lib, bytes, draft, { fontkit, fonts = new M
     }
     if (entry.replacements?.length) {
       try {
-        await replacePageTextRuns(lib, page, entry.replacements, { getFallbackFont });
+        const reports = await replacePageTextRuns(lib, page, entry.replacements, { getFallbackFont, shapeText });
+        for (const report of reports) fitReports.push({ page: entry.source, ...report });
       } catch (error) {
-        if (error instanceof PdfTextEditError) throw new PdfEditError(error.message, error.code);
+        if (error instanceof PdfTextEditError || error instanceof PdfShapeError) {
+          throw new PdfEditError(error.message, error.code);
+        }
         throw error;
       }
     }
@@ -338,10 +351,17 @@ export async function writeEditedPdf(lib, bytes, draft, { fontkit, fonts = new M
   if (draft.length !== pages.length || draft.some((entry, index) => entry.source !== index + 1)) {
     setPageOrder(lib, doc, draft.map((entry) => pages[entry.source - 1]));
   }
+  try {
+    await finalizeShapedFonts(shaping);
+  } catch (error) {
+    if (error instanceof PdfShapeError) throw new PdfEditError(error.message, error.code);
+    throw error;
+  }
   const updated = await doc.save({ addDefaultPage: false, updateFieldAppearances: false });
   if (updated.byteLength > MAX_EDITED_BYTES) reject('The edited PDF exceeds the 72 MiB save limit.');
   if (updated.byteLength <= bytes.byteLength || bytes.some((value, index) => value !== updated[index])) {
     reject('The editor could not preserve the original PDF bytes.');
   }
+  fits?.push(...fitReports);
   return updated;
 }

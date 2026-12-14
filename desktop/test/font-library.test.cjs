@@ -35,11 +35,13 @@ test('embedding flags permit editing only when explicitly compatible', () => {
   }
 });
 
-test('the twelve open font faces are bound to the shipping manifest', async () => {
+test('the bundled open font faces are bound to the shipping manifest', async () => {
   const fonts = createFontLibrary({ bundledDirectory, roots: [] });
   const entries = await fonts.listFonts();
-  assert.equal(entries.length, 12);
-  assert.deepEqual(new Set(entries.map((row) => row.family)), new Set(['Liberation Sans', 'Liberation Serif', 'Liberation Mono']));
+  assert.equal(entries.length, 14);
+  assert.deepEqual(new Set(entries.map((row) => row.family)), new Set([
+    'Liberation Sans', 'Liberation Serif', 'Liberation Mono', 'Noto Sans Arabic', 'Noto Sans Devanagari',
+  ]));
   const family = entries.filter((entry) => entry.family === 'Liberation Sans');
   assert.equal(family.filter((entry) => entry.italic).length, 2);
   assert.equal(family.filter((entry) => entry.weight === 700).length, 2);
@@ -52,7 +54,7 @@ test('the twelve open font faces are bound to the shipping manifest', async () =
     assert.ok(bytes instanceof Uint8Array);
     assert.equal(
       createHash('sha256').update(bytes).digest('hex'),
-      bundledHashes[entry.family.replace(' ', '') + '-' + entry.style.replace(' ', '') + '.ttf'],
+      bundledHashes[entry.family.replaceAll(' ', '') + '-' + entry.style.replaceAll(' ', '') + '.ttf'],
     );
   }
 });

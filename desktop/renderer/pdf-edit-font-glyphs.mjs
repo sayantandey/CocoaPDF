@@ -1,10 +1,14 @@
-// Only read the portions of a standalone TrueType font needed to establish
-// whether a PDF can use an embedded glyph. The PDF dictionaries supply metrics.
-export function readTrueTypeGlyphs(bytes) {
+import { readCidCff } from './pdf-edit-cff.mjs';
+
+const openTypeCff = 0x4f54544f;
+
+function readSfnt(bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const u16 = (offset) => view.getUint16(offset);
   const u32 = (offset) => view.getUint32(offset);
-  if (bytes.length < 12 || ![0x00010000, 0x74727565].includes(u32(0))) return null;
+  if (bytes.length < 12) return null;
+  const flavor = u32(0);
+  if (![0x00010000, 0x74727565, openTypeCff].includes(flavor)) return null;
   const tables = u16(4);
   if (tables < 1 || tables > 128 || 12 + tables * 16 > bytes.length) return null;
   const table = (tag) => {
@@ -16,14 +20,22 @@ export function readTrueTypeGlyphs(bytes) {
     }
     return null;
   };
-  const maxp = table(0x6d617870);
-  const count = maxp?.length >= 6 ? u16(maxp.offset + 4) : 0;
-  if (!count) return null;
   const os2 = table(0x4f532f32);
   const fsType = os2?.length >= 10 ? u16(os2.offset + 8) : null;
   // This is the already-embedded program. Honor explicit restrictions and
   // leave older subsets that omit the optional OS/2 table as originally saved.
   const canEdit = fsType === null || (fsType & ~(0x0008 | 0x0100)) === 0;
+  const maxp = table(0x6d617870);
+  const count = maxp?.length >= 6 ? u16(maxp.offset + 4) : 0;
+  return { view, u16, u32, table, flavor, count, canEdit };
+}
+
+// The PDF dictionaries supply metrics. Read only the tables needed to
+// verify that a PDF's embedded TrueType program contains a particular glyph.
+export function readTrueTypeGlyphs(bytes) {
+  const font = readSfnt(bytes);
+  if (!font?.count || font.flavor === openTypeCff) return null;
+  const { view, u16, u32, table, count, canEdit } = font;
   const cmap = table(0x636d6170);
   const readers = [];
   if (cmap?.length >= 4 && u16(cmap.offset) === 0) {
@@ -56,6 +68,20 @@ export function readTrueTypeGlyphs(bytes) {
       return readers.some(({ platform, encoding, glyphAt }) => platform === 1 && encoding === 0 && isGlyph(glyphAt(code)));
     },
   };
+}
+
+export function readCffGlyphs(bytes) {
+  if (!(bytes instanceof Uint8Array) || !bytes.length) return null;
+  if (bytes[0] === 1) {
+    const glyphs = readCidCff(bytes);
+    return glyphs ? { ...glyphs, canEdit: true } : null;
+  }
+  const font = readSfnt(bytes);
+  if (font?.flavor !== openTypeCff || !font.count) return null;
+  const cff = font.table(0x43464620); // 'CFF ', not the CFF2 program format.
+  if (!cff) return null;
+  const glyphs = readCidCff(bytes.subarray(cff.offset, cff.offset + cff.length));
+  return glyphs?.count === font.count ? { ...glyphs, canEdit: font.canEdit } : null;
 }
 
 function cmapReader(view, offset, limit) {

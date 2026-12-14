@@ -113,6 +113,15 @@ async function checkRenderer() {
   await waitFor(() => hasInk(editedCanvas()) && editedCanvas().toDataURL() === originalRaster
     && find(editorAction('save'))?.disabled, 'exact raster restoration after undoing a text edit');
 
+  const fitFeedback = find('[data-pdf-edit-fit]');
+  enterReplacement('Tagged Semantics Review with more detail');
+  choose(editorAction('replace-text'));
+  await waitFor(() => hasInk(editedCanvas()) && fitFeedback.dataset.fitState === 'scaled'
+    && !find(editorAction('save'))?.disabled, 'a longer replacement fitted to the original text area');
+  choose(editorAction('undo'));
+  await waitFor(() => hasInk(editedCanvas()) && editedCanvas().toDataURL() === originalRaster
+    && find(editorAction('save'))?.disabled, 'undoing a fitted replacement');
+
   const fontPicker = find('[data-pdf-edit-font]');
   const fallback = () => Array.from(fontPicker.options)
     .find((option) => option.value.startsWith('bundled:') && option.text === 'Liberation Sans Regular');
@@ -127,6 +136,19 @@ async function checkRenderer() {
   choose(editorAction('undo'));
   await waitFor(() => hasInk(editedCanvas()) && editedCanvas().toDataURL() === originalRaster
     && find(editorAction('save'))?.disabled, 'undoing the fallback font edit');
+
+  enterReplacement('مرحبا بالعالم');
+  const arabic = () => Array.from(fontPicker.options).find((option) =>
+    option.value.startsWith('bundled:') && option.text === 'Noto Sans Arabic Regular');
+  await waitFor(arabic, 'the bundled Arabic shaping font');
+  fontPicker.value = arabic().value;
+  fontPicker.dispatchEvent(new Event('change', { bubbles: true }));
+  choose(editorAction('replace-text'));
+  await waitFor(() => hasInk(editedCanvas()) && fitFeedback.textContent.includes('script shaping')
+    && !find(editorAction('save'))?.disabled, 'contextual glyphs in an edited PDF');
+  choose(editorAction('undo'));
+  await waitFor(() => hasInk(editedCanvas()) && editedCanvas().toDataURL() === originalRaster
+    && find(editorAction('save'))?.disabled, 'undoing a shaped replacement');
 
   choose(editorAction('rotate-right'));
   await waitFor(() => editedCanvas()?.width > editedCanvas()?.height

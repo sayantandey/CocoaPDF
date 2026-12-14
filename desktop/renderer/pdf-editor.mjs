@@ -1,6 +1,6 @@
 import { safeDocumentName } from './export.mjs';
 import { PdfSource } from './pdf-source.mjs';
-import { DEFAULT_TEXT_SIZE, isOriginalDraft, originalPages, revisePages } from './pdf-edit-model.mjs';
+import { DEFAULT_TEXT_SIZE, isOriginalDraft, MAX_REPLACEMENT_CHARACTERS, originalPages, revisePages } from './pdf-edit-model.mjs';
 import { collectEditFonts } from './pdf-editor-fonts.mjs';
 
 const sessions = new WeakMap();
@@ -23,8 +23,12 @@ const METRIC_FAMILIES = {
   liberationmono: 'liberationmono',
 };
 const normalizeFont = (value) => String(value || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+const SCRIPT_FONTS = [
+  { pattern: /\p{Script=Arabic}/u, family: 'notosansarabic', label: 'Arabic shaping' },
+  { pattern: /\p{Script=Devanagari}/u, family: 'notosansdevanagari', label: 'Devanagari shaping' },
+];
 
-function rankedFonts(run, fonts) {
+function rankedFonts(run, fonts, scripts) {
   const family = normalizeFont(run?.fontFamily || run?.fontName);
   const style = normalizeFont(run?.fontStyle);
   const metric = Object.hasOwn(METRIC_FAMILIES, family) ? METRIC_FAMILIES[family] : null;
@@ -32,17 +36,36 @@ function rankedFonts(run, fonts) {
   const weight = run?.fontWeight ?? (/bold/.test(style) ? 700 : 400);
   return fonts.map((font) => {
     const candidate = normalizeFont(font.family);
+    const script = scripts.find((entry) => entry.family === candidate);
     let match = 3;
     if (candidate === family) match = 0;
     else if (metric && candidate === metric) match = 1;
     else if (metric && METRIC_FAMILIES[candidate] === metric) match = 2;
     const styleDifference = normalizeFont(font.style) === style
       ? 0 : 1 + (italic === font.italic ? 0 : 1) + Math.abs(weight - font.weight) / 1000;
-    return { font, match, styleDifference };
+    return { font, match, styleDifference, script };
   }).sort((a, b) => (
-    a.match - b.match || a.styleDifference - b.styleDifference
+    Number(Boolean(b.script)) - Number(Boolean(a.script))
+      || a.match - b.match || a.styleDifference - b.styleDifference
       || a.font.family.localeCompare(b.font.family) || a.font.style.localeCompare(b.font.style)
   ));
+}
+
+function replacementLength(text) {
+  let count = 0;
+  for (const character of text) {
+    count++;
+    if (count > MAX_REPLACEMENT_CHARACTERS) break;
+  }
+  return count;
+}
+
+function fitKey(page, id) {
+  return `${page}:${id}`;
+}
+
+function fitResults(fits = []) {
+  return new Map(fits.map((fit) => [fitKey(fit.page, fit.id), fit]));
 }
 
 function draftKey(pages) {
@@ -144,13 +167,16 @@ function sidebarMarkup() {
         <select class="inp" data-pdf-edit-run-list></select>
       </label>
       <label class="pdf-edit-field">Replacement text
-        <input class="inp" type="text" data-pdf-edit-replacement maxlength="1024" autocomplete="off" spellcheck="false">
+        <input class="inp" type="text" data-pdf-edit-replacement autocomplete="off" spellcheck="false" dir="auto"
+          aria-describedby="pdf-edit-count-progress pdf-edit-fit">
       </label>
+      <p class="pdf-edit-character-count num" id="pdf-edit-count-progress" data-pdf-edit-count-progress></p>
       <label class="pdf-edit-field">Font
         <select class="inp" data-pdf-edit-font></select>
       </label>
       <p class="pdf-edit-tip pdf-edit-fidelity" data-pdf-edit-fidelity aria-live="polite"></p>
-      <p class="pdf-edit-tip">Edits target the selected text run and preserve the surrounding page content.</p>
+      <p class="pdf-edit-fit" id="pdf-edit-fit" data-pdf-edit-fit role="status" aria-live="polite"></p>
+      <p class="pdf-edit-tip">CocoaPDF keeps edits within the selected text area. The amount that fits depends on the characters and font.</p>
       <button type="button" class="btn" data-pdf-edit-action="replace-text">Apply replacement</button>
     </section>
     <div class="pdf-edit-tools">
@@ -204,6 +230,8 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
   const textStatus = query('[data-pdf-edit-text-status]');
   const runList = query('[data-pdf-edit-run-list]');
   const replacementInput = query('[data-pdf-edit-replacement]');
+  const characterCount = query('[data-pdf-edit-count-progress]');
+  const fitFeedback = query('[data-pdf-edit-fit]');
   const fontSelect = query('[data-pdf-edit-font]');
   const fidelity = query('[data-pdf-edit-fidelity]');
   query('[data-pdf-edit-name]').textContent = item.name;
@@ -223,8 +251,10 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
   let fonts = [];
   let renderedFonts;
   let renderedFontRun;
+  let renderedScripts;
   let textLayer;
   let paintRequest = 0;
+  let fittingSelection = null;
   const textPages = new Map();
   const fontCache = new Map();
 
@@ -286,18 +316,22 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
     return [run?.fontFamily || run?.fontName, run?.fontStyle].filter(Boolean).join(' ');
   }
 
-  function renderFontOptions(run) {
+  function renderFontOptions(run, text = '') {
     const original = fontDescription(run);
-    if (renderedFonts === fonts && renderedFontRun === run) return;
+    const scripts = SCRIPT_FONTS.filter(({ pattern }) => pattern.test(text));
+    const scriptKey = scripts.map(({ family }) => family).join(',');
+    if (renderedFonts === fonts && renderedFontRun === run && renderedScripts === scriptKey) return;
     renderedFonts = fonts;
     renderedFontRun = run;
+    renderedScripts = scriptKey;
     const defaultFont = option('', original ? `Original font · ${original}` : 'Original font');
     const groups = new Map();
-    const ranked = rankedFonts(run, fonts);
-    for (const [index, { font: entry, match }] of ranked.entries()) {
-      const source = run && index === 0 && match < 3
-        ? 'Closest match'
-        : entry.source === 'system' ? 'Installed fallback fonts' : 'Bundled fallback fonts';
+    let closestMatchShown = false;
+    for (const { font: entry, match, script } of rankedFonts(run, fonts, scripts)) {
+      const closestMatch = run && !closestMatchShown && match < 3 && !script;
+      if (closestMatch) closestMatchShown = true;
+      const source = script?.label || (closestMatch ? 'Closest match'
+        : entry.source === 'system' ? 'Installed fallback fonts' : 'Bundled fallback fonts');
       if (!groups.has(source)) {
         const group = el.createElement('optgroup');
         group.label = source;
@@ -326,17 +360,23 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
     const run = selectedRun();
     const selection = selectionFor(run);
     runList.value = run?.id || '';
-    renderFontOptions(run);
+    renderFontOptions(run, selection?.text);
     if (replacementInput.value !== (selection?.text ?? '')) replacementInput.value = selection?.text ?? '';
     fontSelect.value = selection?.fontId || '';
     syncControls();
   }
 
   function updateTextSelection() {
-    const selection = selectionFor(selectedRun());
+    const run = selectedRun();
+    const selection = selectionFor(run);
     if (selection) {
+      if (selection.text !== replacementInput.value || selection.fontId !== fontSelect.value) {
+        selection.failure = null;
+      }
       selection.text = replacementInput.value;
       selection.fontId = fontSelect.value;
+      renderFontOptions(run, selection.text);
+      fontSelect.value = selection.fontId;
     }
     syncControls();
   }
@@ -420,6 +460,40 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
     }
   }
 
+  function syncFitFeedback(run, selection, unchanged, overLimit) {
+    let message = '';
+    let fitState = '';
+    if (selection && run.editable !== false) {
+      if (overLimit) {
+        fitState = 'limit';
+        message = 'Shorten the replacement to check how it fits.';
+      } else if (busy && fittingSelection === selection) {
+        fitState = 'pending';
+        message = 'Checking fit inside the original text area…';
+      } else if (selection.failure) {
+        fitState = 'refused';
+        message = selection.failure;
+      } else if (!unchanged) {
+        fitState = 'draft';
+        message = 'Apply to preview the fit. CocoaPDF scales the text only when it needs more room.';
+      } else if (!selection.text) {
+        fitState = 'removed';
+        message = 'The preview removes the selected text.';
+      } else {
+        const fit = state.fits?.get(fitKey(state.active, run.id));
+        const x = Math.round((fit?.scaleX ?? 1) * 100);
+        const y = Math.round((fit?.scaleY ?? 1) * 100);
+        fitState = x < 100 || y < 100 ? 'scaled' : 'original';
+        message = fitState === 'scaled'
+          ? `Auto-fit to ${x}% width and ${y}% height of the original glyphs.`
+          : 'The text fits at its original scale.';
+        if (fit?.shaped) message += ' The preview uses script shaping.';
+      }
+    }
+    fitFeedback.dataset.fitState = fitState;
+    if (fitFeedback.textContent !== message) fitFeedback.textContent = message;
+  }
+
   function syncControls() {
     const index = state?.pages.findIndex((page) => page.source === state.active) ?? -1;
     const count = state?.pages.length ?? 0;
@@ -427,6 +501,8 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
     const run = selectedRun();
     const selection = selectionFor(run);
     const readonly = !run || run.editable === false;
+    const length = replacementLength(selection?.text || '');
+    const overLimit = length > MAX_REPLACEMENT_CHARACTERS;
     const unchanged = !selection || (
       selection.text === selection.appliedText
       && (selection.text === run.text || selection.fontId === selection.appliedFont)
@@ -440,7 +516,7 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
       'save': !state || isOriginalDraft(state.pages, state.count) || !previewBytes,
       'begin-label': !input.value.trim() || !rendered,
       'center-label': !input.value.trim() || !rendered,
-      'replace-text': readonly || unchanged || placing,
+      'replace-text': readonly || unchanged || overLimit || placing,
     };
     for (const [key, button] of controls) button.disabled = locked || Boolean(blocked[key]);
     controls.get('begin-label').setAttribute('aria-pressed', String(placing));
@@ -449,12 +525,18 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
     runList.disabled = locked || !activeTextPage()?.runs.length || placing;
     replacementInput.disabled = locked || readonly || placing;
     fontSelect.disabled = locked || readonly || placing;
+    replacementInput.setAttribute('aria-invalid', String(overLimit));
+    characterCount.textContent = !selection ? '' : overLimit
+      ? `Over the ${MAX_REPLACEMENT_CHARACTERS}-character limit`
+      : `${length} / ${MAX_REPLACEMENT_CHARACTERS} characters`;
+    characterCount.classList.toggle('pdf-edit-error', overLimit);
     const useFallback = fonts.find((entry) => entry.id === selection?.fontId);
     fidelity.textContent = !run ? '' : readonly
       ? run.message || 'This text run cannot be safely replaced.'
       : useFallback
-        ? `Uses ${useFallback.family} ${useFallback.style} only for characters missing from the PDF font. Their appearance may change.`
-        : `Preserves the PDF font${fontDescription(run) ? ` (${fontDescription(run)})` : ''} when it supports the replacement characters.`;
+        ? `Uses ${useFallback.family} ${useFallback.style} for missing glyphs and when shaping calls for it. The appearance may change.`
+        : `Preserves the PDF font${fontDescription(run) ? ` (${fontDescription(run)})` : ''} when it supports the replacement glyphs and shaping.`;
+    syncFitFeedback(run, selection, unchanged, overLimit);
     if (textLayer) {
       textLayer.hidden = !rendered || placing || locked;
       for (const hit of textLayer.children) {
@@ -573,10 +655,12 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
       }
       state.textSelections ??= new Map();
       let output = item.pdf;
+      let fits;
       if (!isOriginalDraft(state.pages, state.count)) {
-        output = (await applyDraft(state.pages)).bytes;
+        ({ bytes: output, fits } = await applyDraft(state.pages));
       }
       if (!alive) return;
+      state.fits = fitResults(fits);
       startPreview(output);
       announce(hasUnsavedPdfEdits(item) ? 'Unsaved edits' : 'Select a page to edit.');
       void loadFonts();
@@ -611,14 +695,16 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
     }
   }
 
-  async function changePages(next, select, undo = false) {
+  async function changePages(next, select, { undo = false, selection = null } = {}) {
     if (next === state.pages) return;
     busy = true;
     placing = false;
+    fittingSelection = selection;
+    if (selection) selection.failure = null;
     syncControls();
     announce('Applying edit…');
     try {
-      const { bytes } = await applyDraft(next);
+      const { bytes, fits } = await applyDraft(next);
       if (!alive) return;
       if (undo) state.undo.pop();
       else {
@@ -627,6 +713,7 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
       }
       state.pages = next;
       state.active = select;
+      state.fits = fitResults(fits);
       runListDetails = null;
       startPreview(bytes);
       announce(hasUnsavedPdfEdits(item) ? 'Unsaved edits' : 'Edits match the saved version.');
@@ -635,11 +722,15 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
         const suggestion = error.code === 'FONT_REQUIRED' && fonts.length
           ? ' Choose a fallback font or use characters supported by the original font.'
           : '';
+        if (selection && ['TEXT_TOO_WIDE', 'FONT_REQUIRED'].includes(error.code)) {
+          selection.failure = error.message + suggestion;
+        }
         announce(error.message + suggestion, true);
       }
     } finally {
       if (alive) {
         busy = false;
+        fittingSelection = null;
         syncControls();
       }
     }
@@ -651,14 +742,22 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
     return changePages(next, state.active);
   }
 
-  function replaceSelectedText() {
+  async function replaceSelectedText() {
     const run = selectedRun();
     if (!run || run.editable === false) return;
     const selection = selectionFor(run);
+    if (replacementLength(selection.text) > MAX_REPLACEMENT_CHARACTERS) return;
     const replacement = { id: run.id, original: run.text, text: selection.text };
     if (selection.fontId && selection.text !== run.text) replacement.fontId = selection.fontId;
     const next = revisePages(state.pages, state.active, { kind: 'replace-text', replacement });
-    return changePages(next, state.active);
+    const active = el.activeElement;
+    const restoreFocus = active === replacementInput || active === controls.get('replace-text');
+    const { selectionStart, selectionEnd, selectionDirection } = replacementInput;
+    await changePages(next, state.active, { selection });
+    if (alive && restoreFocus && !replacementInput.disabled && [el.body, active].includes(el.activeElement)) {
+      replacementInput.focus({ preventScroll: true });
+      replacementInput.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+    }
   }
 
   async function savePdf() {
@@ -711,7 +810,7 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
       if (action === 'save') return await savePdf();
       if (action === 'undo') {
         const previous = state.undo.at(-1);
-        return await changePages(previous.pages, previous.active, true);
+        return await changePages(previous.pages, previous.active, { undo: true });
       }
       if (action === 'reset') {
         const first = originalPages(state.count);
@@ -750,6 +849,10 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
     if (event.key === 'Enter' && !event.isComposing && event.target === replacementInput) {
       event.preventDefault();
       controls.get('replace-text').click();
+    }
+    if (event.key === 'Escape' && event.target === replacementInput && !runList.disabled) {
+      event.stopPropagation();
+      runList.focus();
     }
     if (event.key === 'Escape' && placing) {
       placing = false;

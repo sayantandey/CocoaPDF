@@ -19189,11 +19189,16 @@ def style_key(ch: Char, base_size: Optional[float] = None, base_y0: Optional[flo
 	sup = ch.rise > ch.size * 0.15
 	sub = ch.rise < -ch.size * 0.15
 	if not sup and not sub and base_size is not None and base_y0 is not None and ch.text.strip() and ch.size <= base_size * 0.9:
-		dy = ch.y0 - base_y0
-		if dy <= -base_size * 0.18:
-			sup = True
-		elif dy >= base_size * 0.18:
-			sub = True
+		# A marked ActualText phrase is emitted as one Char. Its geometry
+		# can come from the first glyph of a fitted or shaped run. Do not
+		# infer the baseline of multiple words from that glyph alone.
+		phrase = len(ch.text.split(None, 1)) > 1 and any(mark.get("actual_text") == ch.text for mark in ch.mc)
+		if not phrase:
+			dy = ch.y0 - base_y0
+			if dy <= -base_size * 0.18:
+				sup = True
+			elif dy >= base_size * 0.18:
+				sub = True
 	return (ch.bold, ch.italic, ch.mono, ch.strike, ch.underline, sup, sub, ch.highlight)
 
 

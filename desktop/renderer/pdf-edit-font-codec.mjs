@@ -1,10 +1,8 @@
-import { readTrueTypeGlyphs } from './pdf-edit-font-glyphs.mjs';
+import { readCffGlyphs, readTrueTypeGlyphs } from './pdf-edit-font-glyphs.mjs';
+import { characterCodes, readEncodingMap, readFontStream, readUnicodeMap } from './pdf-edit-cmap.mjs';
 
-const cmapLimit = 2 * 1024 * 1024;
 const fontProgramLimit = 12 * 1024 * 1024;
 const runLimit = 4096;
-const cmapText = new TextDecoder();
-const unicode = new TextDecoder('utf-16be', { fatal: true, ignoreBOM: true });
 
 function name(lib, object) {
   return object instanceof lib.PDFName ? object.decodeText() : undefined;
@@ -16,79 +14,6 @@ function number(lib, object) {
 
 function width(value) {
   return Number.isFinite(value) && value >= 0 && value <= 32768 ? value : null;
-}
-
-function streamBytes(lib, object, limit) {
-  if (!(object instanceof lib.PDFRawStream) || object.contents.length > limit) return null;
-  const bytes = lib.decodePDFRawStream(object).getBytes(limit + 1);
-  return bytes.length <= limit ? bytes : null;
-}
-
-function hex(token, maxLength) {
-  if (!/^<[\da-f\s]+>$/i.test(token)) return null;
-  const value = token.slice(1, -1).replace(/\s/g, '');
-  return value.length && value.length <= maxLength && value.length % 2 === 0 ? value : null;
-}
-
-function textFromHex(value) {
-  if (value.length % 4 !== 0) return null;
-  const bytes = new Uint8Array(value.length / 2);
-  for (let i = 0; i < bytes.length; i++) bytes[i] = Number.parseInt(value.slice(i * 2, i * 2 + 2), 16);
-  try {
-    return unicode.decode(bytes);
-  } catch {
-    return null;
-  }
-}
-
-function readToUnicode(lib, stream, codeSize) {
-  const bytes = streamBytes(lib, stream, cmapLimit);
-  if (!bytes || stream.dict.has(lib.PDFName.of('UseCMap'))) return null;
-  const source = cmapText.decode(bytes).replace(/%[^\r\n]*/g, '');
-  if (/\busecmap\b/.test(source)) return null;
-  const ranges = [];
-  const mapping = new Map();
-  const maxCodes = 2 ** (8 * codeSize);
-  const sourceCode = (token) => {
-    const value = hex(token, codeSize * 2);
-    return value?.length === codeSize * 2 ? Number.parseInt(value, 16) : -1;
-  };
-  for (const block of source.matchAll(/(\d+)\s+begin(codespacerange|bfchar|bfrange)\b([\s\S]*?)\bend\2\b/g)) {
-    const count = Number(block[1]);
-    const kind = block[2];
-    const tokens = block[3].match(/<[^<>]*>|\[|\]|[^\s<>\[\]]+|[<>]/g) ?? [];
-    if (count > maxCodes || count > tokens.length) return null;
-    let cursor = 0;
-    for (let i = 0; i < count; i++) {
-      const start = sourceCode(tokens[cursor++]);
-      const end = kind === 'bfchar' ? start : sourceCode(tokens[cursor++]);
-      if (start < 0 || end < start) return null;
-      if (kind === 'codespacerange') {
-        if (ranges.length >= 64) return null;
-        ranges.push([start, end]);
-        continue;
-      }
-      if (mapping.size + end - start + 1 > maxCodes) return null;
-      const array = tokens[cursor] === '[';
-      if (array && kind !== 'bfrange') return null;
-      const baseHex = array ? null : hex(tokens[cursor], 64);
-      if (!array && !baseHex) return null;
-      const base = baseHex ? BigInt('0x' + baseHex) : null;
-      cursor++;
-      for (let code = start; code <= end; code++) {
-        const destination = array ? hex(tokens[cursor++], 64)
-          : (base + BigInt(code - start)).toString(16).padStart(baseHex.length, '0');
-        if (!destination || destination.length > 64 || mapping.has(code)) return null;
-        mapping.set(code, textFromHex(destination));
-      }
-      if (array && tokens[cursor++] !== ']') return null;
-    }
-    if (cursor !== tokens.length) return null;
-  }
-  if (!ranges.length || !mapping.size || [...mapping.keys()].some((code) => !ranges.some(([lo, hi]) => code >= lo && code <= hi))) {
-    return null;
-  }
-  return mapping;
 }
 
 // ISO 32000-1 Annex D, StandardEncoding differences from the ASCII block.
@@ -128,6 +53,50 @@ function standardEncoding(embedder, encoding) {
     result.set(code, result.has(code) ? null : [String.fromCodePoint(unicodePoint), glyph]);
   }
   return result;
+}
+
+function simpleEncoding(lib, encoding, defaultName, embedder) {
+  const key = lib.PDFName.of;
+  const dictionary = encoding instanceof lib.PDFDict;
+  const entry = dictionary ? encoding.lookup(key('BaseEncoding')) : encoding;
+  if (entry && !(entry instanceof lib.PDFName)) return null;
+  const base = name(lib, entry) ?? defaultName;
+  if (base === 'Symbolic' && encoding) return null;
+  const known = ['StandardEncoding', 'WinAnsiEncoding', 'Symbolic'].includes(base);
+  const result = known ? standardEncoding(embedder, base) : null;
+  if (!dictionary) return result;
+  const differences = encoding.lookup(key('Differences'));
+  if (!(differences instanceof lib.PDFArray) || differences.size() > 512 || base === 'Symbolic') return null;
+
+  const names = new Map();
+  for (const table of ['WinAnsiEncoding', 'StandardEncoding']) {
+    for (const pair of standardEncoding(embedder, table).values()) {
+      if (pair) names.set(pair[1], pair[0]);
+    }
+  }
+  const mapped = result ?? new Map();
+  const seen = new Set();
+  let current = -1;
+  for (let index = 0; index < differences.size(); index++) {
+    const item = differences.lookup(index);
+    if (item instanceof lib.PDFNumber) {
+      current = item.asNumber();
+      if (!Number.isInteger(current) || current < 0 || current > 255) return null;
+      continue;
+    }
+    const glyph = name(lib, item);
+    if (!glyph || current < 0 || current > 255 || seen.has(current)) return null;
+    let value = names.get(glyph);
+    const code = /^(?:uni([\dA-F]{4})|u([\dA-F]{4,6}))$/i.exec(glyph);
+    if (!value && code) {
+      const scalar = Number.parseInt(code[1] ?? code[2], 16);
+      if (scalar <= 0x10ffff && (scalar < 0xd800 || scalar > 0xdfff)) value = String.fromCodePoint(scalar);
+    }
+    if (value) mapped.set(current, [value, glyph]);
+    else mapped.delete(current);
+    seen.add(current++);
+  }
+  return mapped.size ? mapped : null;
 }
 
 function simpleWidths(lib, font, lookupStandardWidth) {
@@ -199,7 +168,11 @@ function metadata(lib, font, descriptor, standard) {
 }
 
 function getTrueType(lib, descriptor) {
-  const bytes = streamBytes(lib, descriptor?.lookup(lib.PDFName.of('FontFile2')), fontProgramLimit);
+  const key = lib.PDFName.of;
+  const sfnt = descriptor?.lookup(key('FontFile2'));
+  const openType = descriptor?.lookup(key('FontFile3'));
+  const alternate = name(lib, openType?.dict?.lookup(key('Subtype'))) === 'OpenType' ? openType : null;
+  const bytes = readFontStream(lib, sfnt ?? alternate, fontProgramLimit);
   return bytes ? readTrueTypeGlyphs(bytes) : null;
 }
 
@@ -210,13 +183,10 @@ function simpleFont(lib, font, descriptor, subtype, encoding, unicodeMap) {
   const embedded = ['FontFile', 'FontFile2', 'FontFile3'].some((entry) => descriptor?.has(key(entry)));
   const standard = subtype === 'Type1' && recognized && !embedded ? lib.StandardFontEmbedder.for(base) : null;
   const symbolicStandard = base === 'Symbol' || base === 'ZapfDingbats';
-  const standardKind = standard && (
-    !encoding && symbolicStandard ? 'Symbolic' : !encoding ? 'StandardEncoding' : name(lib, encoding)
-  );
-  const standardMap = ['StandardEncoding', 'WinAnsiEncoding', 'Symbolic'].includes(standardKind)
-    && (!symbolicStandard || standardKind === 'Symbolic') ? standardEncoding(standard, standardKind) : null;
-  const winAnsi = name(lib, encoding) === 'WinAnsiEncoding' ? standardEncoding(lib.StandardFontEmbedder.for('Helvetica'), 'WinAnsiEncoding') : null;
-  const mapping = unicodeMap ?? standardMap ?? winAnsi;
+  const standardMap = standard && (!symbolicStandard || !encoding)
+    ? simpleEncoding(lib, encoding, symbolicStandard ? 'Symbolic' : 'StandardEncoding', standard) : null;
+  const mappedEncoding = encoding && !symbolicStandard ? simpleEncoding(lib, encoding, null, lib.StandardFontEmbedder.for('Helvetica')) : null;
+  const mapping = unicodeMap ?? standardMap ?? mappedEncoding;
   const metrics = simpleWidths(lib, font, standardMap && ((code) => width(standard.font.getWidthOfGlyph(standardMap.get(code)?.[1]))));
   if (!mapping || !metrics) return null;
   const glyphs = subtype === 'TrueType' && getTrueType(lib, descriptor);
@@ -228,22 +198,31 @@ function simpleFont(lib, font, descriptor, subtype, encoding, unicodeMap) {
     const symbolic = (flags & 4) !== 0;
     const nonSymbolic = (flags & 32) !== 0;
     if (!encoding && symbolic && !nonSymbolic) return glyphs.hasSymbolCode(code);
-    return nonSymbolic && !symbolic && winAnsi?.get(code)?.[0] === text && glyphs.hasUnicode(text.codePointAt(0));
+    return nonSymbolic && !symbolic && mappedEncoding?.get(code)?.[0] === text
+      && [...text].length === 1 && glyphs.hasUnicode(text.codePointAt(0));
   };
   return { standard, mapping, metrics, hasGlyph };
 }
 
-function identityFont(lib, descendent, descriptor, mapping) {
+function compositeFont(lib, descendent, descriptor) {
   const key = lib.PDFName.of;
   const subtype = name(lib, descendent.lookup(key('Subtype')));
   if (!['CIDFontType0', 'CIDFontType2'].includes(subtype)) return null;
   const metrics = cidWidths(lib, descendent);
-  if (!mapping || !metrics) return null;
-  const tt = subtype === 'CIDFontType2' ? getTrueType(lib, descriptor) : null;
+  if (!metrics) return null;
+  if (subtype === 'CIDFontType0') {
+    const cffStream = descriptor?.lookup(key('FontFile3'));
+    const fontType = name(lib, cffStream?.dict?.lookup(key('Subtype')));
+    const bytes = ['CIDFontType0C', 'OpenType'].includes(fontType) ? readFontStream(lib, cffStream, fontProgramLimit) : null;
+    const cff = bytes ? readCffGlyphs(bytes) : null;
+    if (cff?.canEdit === false) return null;
+    return { metrics, hasGlyph: (cid) => cff?.hasCid(cid) ?? false };
+  }
+  const tt = getTrueType(lib, descriptor);
   if (tt?.canEdit === false) return null;
   const gidMap = descendent.lookup(key('CIDToGIDMap'));
   const byIdentity = !gidMap || name(lib, gidMap) === 'Identity';
-  const bytes = gidMap instanceof lib.PDFRawStream ? streamBytes(lib, gidMap, 2 * 65536) : null;
+  const bytes = gidMap instanceof lib.PDFRawStream ? readFontStream(lib, gidMap, 2 * 65536) : null;
   const hasGlyph = (code) => {
     if (!tt) return false;
     const offset = code * 2;
@@ -254,7 +233,31 @@ function identityFont(lib, descendent, descriptor, mapping) {
     }
     return gid > 0 && gid < tt.count;
   };
-  return { mapping, metrics, hasGlyph };
+  return { metrics, hasGlyph };
+}
+
+function inverseEncoding(glyphs) {
+  const texts = new Map();
+  for (const glyph of glyphs) texts.set(glyph.text, texts.has(glyph.text) ? null : glyph);
+  const trie = new Map();
+  for (const [text, glyph] of texts) {
+    if (!glyph) continue;
+    let node = trie;
+    for (let index = 0; index < text.length; index++) {
+      const unit = text[index];
+      if (!node.has(unit)) node.set(unit, new Map());
+      node = node.get(unit);
+    }
+    node.set('', glyph);
+  }
+  function* matches(text, offset) {
+    let node = trie;
+    for (let index = offset; index < text.length && node; index++) {
+      node = node.get(text[index]);
+      if (node?.has('')) yield node.get('');
+    }
+  }
+  return { matches };
 }
 
 function fontCodecFromDictionary(lib, font) {
@@ -262,52 +265,89 @@ function fontCodecFromDictionary(lib, font) {
   const subtype = name(lib, font.lookup(key('Subtype')));
   const encoding = font.lookup(key('Encoding'));
   const composite = subtype === 'Type0';
-  if (composite ? name(lib, encoding) !== 'Identity-H' : !['Type1', 'TrueType', 'MMType1'].includes(subtype)) return null;
+  if (!composite && !['Type1', 'TrueType', 'MMType1'].includes(subtype)) return null;
   const descendants = composite ? font.lookup(key('DescendantFonts')) : null;
   if (composite && (!(descendants instanceof lib.PDFArray) || descendants.size() !== 1)) return null;
   const metricsFont = composite ? descendants.lookup(0) : font;
   if (!(metricsFont instanceof lib.PDFDict)) return null;
   const descriptor = metricsFont.lookup(key('FontDescriptor'));
   if (descriptor !== undefined && !(descriptor instanceof lib.PDFDict)) return null;
-  const codeSize = composite ? 2 : 1;
+  const codeMap = composite ? readEncodingMap(lib, encoding) : null;
+  if (composite && !codeMap) return null;
+  const codes = characterCodes(codeMap?.spaces ?? [{ size: 1, start: 0, end: 255 }]);
+  if (!codes) return null;
   const cmap = font.lookup(key('ToUnicode'));
-  const unicodeMap = cmap ? readToUnicode(lib, cmap, codeSize) : null;
-  if (cmap && !unicodeMap) return null;
-  const data = composite ? identityFont(lib, metricsFont, descriptor, unicodeMap)
-    : simpleFont(lib, font, descriptor, subtype, encoding, unicodeMap);
+  const unicodeMap = cmap ? readUnicodeMap(lib, cmap) : null;
+  if ((cmap || composite) && !unicodeMap) return null;
+  const declared = unicodeMap?.spaces.length ? characterCodes(unicodeMap.spaces) : null;
+  if (unicodeMap?.spaces.length && !declared) return null;
+  if ([...(unicodeMap?.mapping.values() ?? [])].some(({ code, size }) => (
+    !codes.includes(code, size) || (declared && !declared.includes(code, size))
+  ))) return null;
+  const simpleUnicode = !composite && unicodeMap ? new Map([...unicodeMap.mapping.values()].map(({ code, text }) => [code, text])) : null;
+  const data = composite ? compositeFont(lib, metricsFont, descriptor)
+    : simpleFont(lib, font, descriptor, subtype, encoding, simpleUnicode);
   if (!data) return null;
 
-  const glyphs = new Map();
-  const inverse = new Map();
-  for (const [code, value] of data.mapping) {
-    const text = Array.isArray(value) ? value[0] : value;
-    const glyphWidth = data.metrics(code);
+  const glyphs = Array.from({ length: 5 }, () => new Map());
+  const writable = [];
+  const mapping = composite ? unicodeMap.mapping.values() : [...data.mapping].map(([code, value]) => ({
+    code, size: 1, text: Array.isArray(value) ? value[0] : value,
+  }));
+  for (const { code, size, text } of mapping) {
+    const cid = composite ? codeMap.cid(code, size) : code;
+    if (cid === null) continue;
+    const glyphWidth = data.metrics(cid);
     if (!text || /[\p{Cc}\p{Cf}]/u.test(text) || glyphWidth === null) continue;
-    const glyph = Object.freeze({ text, code, width: glyphWidth, space: codeSize === 1 && code === 32 });
-    glyphs.set(code, glyph);
-    if ([...text].length === 1 && data.hasGlyph(code, text)) inverse.set(text, inverse.has(text) ? null : glyph);
+    const glyph = Object.freeze({ text, code, codeSize: size, width: glyphWidth, space: size === 1 && code === 32 });
+    glyphs[size].set(code, glyph);
+    if (data.hasGlyph(cid, text)) writable.push(glyph);
   }
-  if (!glyphs.size) return null;
+  if (!glyphs.some((group) => group.size)) return null;
+  const { matches } = inverseEncoding(writable);
 
   return {
-    ...metadata(lib, font, descriptor, data.standard), codeSize,
+    ...metadata(lib, font, descriptor, data.standard), codeSize: codes.codeSize,
     decode(bytes) {
-      if (!(bytes instanceof Uint8Array) || bytes.length % codeSize || bytes.length > codeSize * runLimit) return null;
+      if (!(bytes instanceof Uint8Array) || bytes.length > runLimit * 4) return null;
       const result = [];
-      for (let i = 0; i < bytes.length; i += codeSize) {
-        const glyph = glyphs.get(codeSize === 1 ? bytes[i] : bytes[i] * 256 + bytes[i + 1]);
+      for (let offset = 0; offset < bytes.length;) {
+        const code = codes.read(bytes, offset);
+        if (!code || result.length >= runLimit) return null;
+        const glyph = glyphs[code.size].get(code.value);
         if (!glyph) return null;
         result.push(glyph);
+        offset += code.size;
       }
       return result;
     },
+    encodePrefix(text, offset = 0) {
+      if (typeof text !== 'string' || !Number.isInteger(offset) || offset < 0 || offset >= text.length) return null;
+      let longest = null;
+      for (const glyph of matches(text, offset)) longest = glyph;
+      return longest;
+    },
     encode(text) {
       if (typeof text !== 'string' || text.length > runLimit * 2) return null;
+      const lengths = new Uint16Array(text.length + 1);
+      lengths.fill(runLimit + 1, 0, text.length);
+      const best = [];
+      // Minimize glyphs so native ligatures win over letter-by-letter output.
+      // Find a full encoding even when the longest local ligature is a dead end.
+      for (let offset = text.length - 1; offset >= 0; offset--) {
+        for (const glyph of matches(text, offset)) {
+          const length = 1 + lengths[offset + glyph.text.length];
+          if (length > runLimit || length > lengths[offset]) continue;
+          lengths[offset] = length;
+          best[offset] = glyph;
+        }
+      }
+      if (lengths[0] > runLimit) return null;
       const result = [];
-      for (const character of text) {
-        const glyph = inverse.get(character);
-        if (!glyph || result.length >= runLimit) return null;
+      for (let offset = 0; offset < text.length;) {
+        const glyph = best[offset];
         result.push(glyph);
+        offset += glyph.text.length;
       }
       return result;
     },
