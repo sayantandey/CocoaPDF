@@ -109,6 +109,25 @@ test('a non-symbolic WinAnsi font must also supply the expected Unicode glyph', 
   assert.equal(conflicting.encode('B'), null);
 });
 
+test('honors verified PDF Encoding Differences and TrueType programs embedded as OpenType', () => {
+  const context = lib.PDFContext.create();
+  const descriptor = context.obj({ Flags: 32 });
+  const program = subsetProgram(65, [0, 1], { platform: 3, encoding: 1, fsType: 0 });
+  descriptor.set(key('FontFile3'), context.register(context.flateStream(program, { Subtype: 'OpenType' })));
+  const font = context.obj({ Subtype: 'TrueType', BaseFont: 'OpenTypeSample',
+    Encoding: { BaseEncoding: 'WinAnsiEncoding', Differences: [65, 'uni0042'] },
+    FirstChar: 65, LastChar: 65, Widths: [620], FontDescriptor: descriptor });
+  const codec = fontCodec(lib, font);
+  assert.equal(codec.decode(Uint8Array.of(65))[0].text, 'B');
+  assert.equal(codec.encode('B')[0].width, 620);
+  assert.equal(codec.encode('A'), null);
+
+  font.set(key('ToUnicode'), context.register(codeMap(context, '1 beginbfchar <41> <0041> endbfchar')));
+  const conflicting = fontCodec(lib, font);
+  assert.equal(conflicting.decode(Uint8Array.of(65))[0].text, 'A');
+  assert.equal(conflicting.encode('A'), null);
+});
+
 test('honors embedding restrictions already present in a source TrueType program', () => {
   const context = lib.PDFContext.create();
   const descriptor = context.obj({ Flags: 4 });
@@ -146,8 +165,65 @@ endbfchar`, '<0000> <FFFF>')));
   assert.deepEqual(codec.decode(Uint8Array.of(0, 1, 0, 2, 0, 3, 0, 32)).map(({ text, width, space }) => [text, width, space]),
     [['A', 550, false], ['😀', 350, false], ['fi', 620, false], [' ', 900, false]]);
   assert.deepEqual(codec.encode('😀 A').map(({ code }) => code), [2, 32, 1]);
-  assert.equal(codec.encode('fi'), null);
+  assert.deepEqual(codec.encode('fi').map(({ code }) => code), [3]);
+  assert.equal(codec.encodePrefix('xfi?', 1).code, 3);
   font.set(key('Encoding'), key('Identity-V'));
+  assert.equal(fontCodec(lib, font), null);
+});
+
+test('uses variable-length CMap bytes to reach CID widths and verifies each native glyph', () => {
+  const context = lib.PDFContext.create();
+  const descriptor = context.obj({ Flags: 4 });
+  descriptor.set(key('FontFile2'), context.register(context.flateStream(subsetProgram(0, [0, 1, 2, 3, 4, 5, 6]))));
+  const widthTable = [1, [550, 350, 620, 400, 200]];
+  const descendant = context.obj({ Subtype: 'CIDFontType2', DW: 700, W: widthTable, FontDescriptor: descriptor });
+  const spaces = `4 begincodespacerange
+<20> <7F>
+<8100> <81FF>
+<900000> <90FFFF>
+<F0000000> <F000FFFF>
+endcodespacerange`;
+  const font = context.obj({ Subtype: 'Type0', BaseFont: 'ABCDEF+VariableWidth', DescendantFonts: [descendant] });
+  font.set(key('Encoding'), context.register(context.flateStream(`${spaces}
+1 begincidrange <8101> <8102> 2 endcidrange
+4 begincidchar <41> 1 <900001> 4 <F0000020> 5 <20> 6 endcidchar`)));
+  font.set(key('ToUnicode'), context.register(context.flateStream(`${spaces}
+6 beginbfchar
+<41> <0041>
+<8101> <00660069>
+<8102> <0066006C>
+<900001> <0042>
+<F0000020> <2009>
+<20> <0020>
+endbfchar`)));
+  const codec = fontCodec(lib, font);
+  assert.equal(codec.codeSize, undefined);
+  const decoded = codec.decode(Uint8Array.of(65, 0x81, 1, 0x90, 0, 1, 0xf0, 0, 0, 32, 32));
+  assert.deepEqual(decoded.map(({ text, codeSize, width, space }) => [text, codeSize, width, space]),
+    [['A', 1, 550, false], ['fi', 2, 350, false], ['B', 3, 400, false], ['\u2009', 4, 200, false], [' ', 1, 700, true]]);
+  assert.deepEqual(codec.encode('flfiB').map(({ code, codeSize }) => [code, codeSize]), [[0x8102, 2], [0x8101, 2], [0x900001, 3]]);
+  assert.equal(codec.decode(Uint8Array.of(0x81)), null);
+  assert.equal(codec.decode(Uint8Array.of(0x82, 1)), null);
+  assert.equal(codec.encode('snowman ☃'), null);
+});
+
+test('resolves an explicit horizontal Identity-H base and refuses ambiguous custom code widths', () => {
+  const context = lib.PDFContext.create();
+  const descriptor = context.obj({ Flags: 4 });
+  descriptor.set(key('FontFile2'), context.register(context.flateStream(subsetProgram(0, [0, 1, 2]))));
+  const descendant = context.obj({ Subtype: 'CIDFontType2', DW: 700, W: [1, [550, 350]], FontDescriptor: descriptor });
+  const font = context.obj({ Subtype: 'Type0', BaseFont: 'ABCDEF+InheritedCID', DescendantFonts: [descendant] });
+  const encoding = context.flateStream('/Identity-H usecmap 1 begincidchar <0001> 2 endcidchar');
+  font.set(key('Encoding'), context.register(encoding));
+  const base = context.register(codeMap(context, '1 beginbfchar <0001> <0041> endbfchar', '<0000> <FFFF>'));
+  const unicode = context.flateStream('1 beginbfchar <0002> <0042> endbfchar');
+  unicode.dict.set(key('UseCMap'), base);
+  font.set(key('ToUnicode'), context.register(unicode));
+  const codec = fontCodec(lib, font);
+  assert.deepEqual(codec.decode(Uint8Array.of(0, 1, 0, 2)).map(({ text, width }) => [text, width]), [['A', 350], ['B', 350]]);
+  font.set(key('Encoding'), context.register(context.flateStream(`/Identity-H usecmap
+    2 begincodespacerange <00> <7F> <0000> <FFFF> endcodespacerange
+    1 begincidchar <0001> 2 endcidchar`)));
   assert.equal(fontCodec(lib, font), null);
 });
 

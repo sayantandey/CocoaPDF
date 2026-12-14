@@ -1,17 +1,13 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
 import test from 'node:test';
 import fontkit from '@cantoo/fontkit';
 import * as lib from '@cantoo/pdf-lib';
-import { getDocument, VerbosityLevel } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import * as editor from '../renderer/pdf-edit-model.mjs';
+import {
+  assertLocalizedRasterEdit, assertSameTextPlacement, replacementRun, snapshots, textItem, viewportBounds,
+} from '../test-support/pdf-fidelity.mjs';
 
-const require = createRequire(import.meta.url);
-const pdfjsDirectory = dirname(require.resolve('pdfjs-dist/package.json'));
-// PDF.js requires a trailing slash even when its Node backend reads a path.
-const standardFontDataUrl = join(pdfjsDirectory, 'standard_fonts') + '/';
 const name = lib.PDFName.of;
 const initialText = 'Release 12.450';
 const replacementText = 'Release 7.0';
@@ -67,92 +63,6 @@ async function makeSharedPageFixture({ rotation = 0 } = {}) {
   };
 }
 
-async function snapshots(bytes) {
-  const task = getDocument({
-    data: bytes.slice(),
-    standardFontDataUrl,
-    useSystemFonts: false,
-    verbosity: VerbosityLevel.ERRORS,
-  });
-  try {
-    const pdf = await task.promise;
-    const captures = [];
-    for (let number = 1; number <= pdf.numPages; number++) {
-      const page = await pdf.getPage(number);
-      const viewport = page.getViewport({ scale: 2 });
-      const width = Math.ceil(viewport.width);
-      const height = Math.ceil(viewport.height);
-      const target = pdf.canvasFactory.create(width, height);
-      try {
-        const { canvas, context } = target;
-        await page.render({ canvas, viewport }).promise;
-        const pixels = Buffer.from(context.getImageData(0, 0, width, height).data);
-        const { items, styles } = await page.getTextContent({ disableNormalization: true });
-        captures.push({ width, height, pixels, viewport, items, styles });
-      } finally {
-        pdf.canvasFactory.destroy(target);
-      }
-    }
-    return captures;
-  } finally {
-    await task.destroy();
-  }
-}
-
-function textItem(page, text) {
-  const found = page.items.filter((item) => item.str?.trim() === text);
-  assert.equal(found.length, 1, `expected exactly one extracted occurrence of "${text}"`);
-  return found[0];
-}
-
-function replacementRun(page, expected) {
-  const limit = textItem(page, trailingText).transform[4];
-  const lineItems = page.items.filter((item) => (
-    item.str && item.transform[5] === line.y && item.transform[4] >= line.x && item.transform[4] < limit
-  ));
-  // PDF.js can emit a separate item when the embedded font changes. Joining
-  // exactly retains a space synthesized from any unintended glyph gap.
-  assert.equal(lineItems.map((item) => item.str).join('').trim(), expected);
-  const glyphs = lineItems.filter((item) => item.str.trim());
-  const first = glyphs[0];
-  const last = glyphs.at(-1);
-  return { ...first, width: last.transform[4] + last.width - first.transform[4] };
-}
-
-function assertSameTextPlacement(before, after, text) {
-  const original = textItem(before, text);
-  const edited = textItem(after, text);
-  assert.ok(edited.transform.every((value, index) => Math.abs(value - original.transform[index]) < 1e-6),
-    `"${text}" must stay at its source coordinates`);
-  assert.equal(edited.width, original.width);
-  assert.equal(edited.height, original.height);
-}
-
-function viewportBounds(viewport, [left, bottom, right, top]) {
-  const [x0, y0] = viewport.convertToViewportPoint(left, bottom);
-  const [x1, y1] = viewport.convertToViewportPoint(right, top);
-  return [Math.floor(Math.min(x0, x1)), Math.floor(Math.min(y0, y1)),
-    Math.ceil(Math.max(x0, x1)), Math.ceil(Math.max(y0, y1))];
-}
-
-function assertLocalizedRasterEdit(before, after, expectedBounds) {
-  assert.equal(after.width, before.width);
-  assert.equal(after.height, before.height);
-  const [left, top, right, bottom] = expectedBounds;
-  let changed = 0;
-  let outside = 0;
-  for (let y = 0; y < before.height; y++) {
-    for (let x = 0; x < before.width; x++) {
-      const offset = 4 * (y * before.width + x);
-      if (before.pixels.readUInt32LE(offset) === after.pixels.readUInt32LE(offset)) continue;
-      changed++;
-      if (x < left || x >= right || y < top || y >= bottom) outside++;
-    }
-  }
-  assert.ok(changed >= 50, `expected visible edited glyphs, got ${changed} changed pixels`);
-  assert.equal(outside, 0, 'pixels outside the expected edit region must stay identical');
-}
-
 function dominantInkColor(page, [left, top, right, bottom]) {
   const colors = new Map();
   for (let y = top; y < bottom; y++) {
@@ -192,7 +102,7 @@ test('replacing existing PDF text preserves cropped/rotated raster regions and d
   const after = await snapshots(editedBytes);
 
   assert.equal(after.length, 2);
-  const replacement = replacementRun(after[0], replacementText);
+  const replacement = replacementRun(after[0], replacementText, line, trailingText);
   assert.deepEqual(replacement.transform, original.transform, 'replacement keeps font size and baseline');
   assert.notEqual(replacement.width, original.width, 'the fixture exercises a changed text advance');
   assert.deepEqual(after[0].styles[replacement.fontName], before[0].styles[original.fontName]);
@@ -217,7 +127,7 @@ test('explicit fallback embeds missing characters while neighboring PDF pixels s
   const updated = await editor.writeEditedPdf(lib, bytes, draft, { fontkit, fonts });
   const before = await snapshots(bytes);
   const after = await snapshots(updated);
-  assert.deepEqual(replacementRun(after[0], fallbackText).transform, textItem(before[0], initialText).transform);
+  assert.deepEqual(replacementRun(after[0], fallbackText, line, trailingText).transform, textItem(before[0], initialText).transform);
   assertSameTextPlacement(before[0], after[0], trailingText);
   assertSameTextPlacement(before[0], after[0], lowerCardText);
   assert.equal(after[1].pixels.compare(before[1].pixels), 0);

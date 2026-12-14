@@ -103,6 +103,26 @@
 .pdf-edit-replace .inp { min-width: 0; width: 100%; }
 .pdf-edit-replace button { margin-top: 9px; }
 .pdf-edit-fidelity { overflow-wrap: anywhere; }
+.pdf-edit-character-count {
+  margin: -4px 0 7px;
+  color: var(--mut);
+  font-size: 10.5px;
+}
+.pdf-edit-character-count.pdf-edit-error { color: var(--red); }
+.pdf-edit-fit {
+  margin: 8px 0;
+  padding: 5px 7px;
+  border-left: 2px solid var(--line);
+  background: var(--panel2);
+  color: var(--ink2);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.pdf-edit-fit[data-fit-state="scaled"] { border-color: var(--acc); }
+.pdf-edit-fit[data-fit-state="limit"],
+.pdf-edit-fit[data-fit-state="refused"] { border-color: var(--red); color: var(--red); }
+.pdf-edit-character-count:empty,
+.pdf-edit-fit:empty { display: none; }
 
 .pdf-edit-preview {
   min-width: 0;

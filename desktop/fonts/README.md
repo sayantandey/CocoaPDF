@@ -11,3 +11,8 @@ fonts-liberation package 1:2.1.5-3. The package SHA-256 was
 The manifest records each font's SHA-256. OFL-Liberation.txt reproduces
 the license at upstream source commit 4b0192046158094654e865245832c66d2104219e.
 [Debian package](https://packages.debian.org/trixie/fonts-liberation) · [Upstream license](https://github.com/liberationfonts/liberation-fonts/blob/4b0192046158094654e865245832c66d2104219e/LICENSE)
+
+For scripts with contextual shaping, Desktop bundles the unmodified regular
+faces of Noto Sans Arabic 2.009 and Noto Sans Devanagari 2.002. Both are
+distributed under the SIL Open Font License 1.1 in OFL-Noto.txt.
+[Font sources](https://github.com/notofonts/noto-fonts/tree/ffebf8c1ee449e544955a7e813c54f9b73848eac/hinted/ttf) · [Upstream license](https://github.com/notofonts/noto-fonts/blob/ffebf8c1ee449e544955a7e813c54f9b73848eac/LICENSE)

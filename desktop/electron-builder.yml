@@ -31,6 +31,7 @@ extraResources:
     filter:
       - "*.ttf"
       - OFL-Liberation.txt
+      - OFL-Noto.txt
   - from: .engine-build/dist/cocoapdf-engine
     to: engine
   - from: ../examples/cases/strategic_corner_cases/input.pdf

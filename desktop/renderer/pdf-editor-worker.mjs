@@ -22,8 +22,9 @@ self.onmessage = async ({ data }) => {
       const details = await inspector.inspectPage(page);
       self.postMessage({ id, details });
     } else if (type === 'edit' && source) {
-      const output = await writeEditedPdf(pdfLib, source, draft, await fontOptions(fonts));
-      self.postMessage({ id, bytes: output }, [output.buffer]);
+      const fits = [];
+      const output = await writeEditedPdf(pdfLib, source, draft, { ...await fontOptions(fonts), fits });
+      self.postMessage({ id, bytes: output, fits }, [output.buffer]);
     } else {
       throw new PdfEditError('Open the PDF before requesting an edit.');
     }

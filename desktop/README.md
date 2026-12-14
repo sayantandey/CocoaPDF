@@ -20,18 +20,24 @@ alongside the semantic review. The semantic HTML and Markdown exports reflow
 the recovered content.
 
 **Edit PDF (experimental)** lets you select text on the page and replace a
-character, a word, or an editable run. The editor updates the PDF text directly
-and keeps the original font and placement where its glyphs are available. If a
-glyph is missing, choose an embeddable system font or the bundled Liberation
-family. Preview the change before saving. The editor refuses unsupported text
-layouts, scanned text, and signed or encrypted PDFs.
+character, a word, or a run of up to 1,024 characters on one line. The editor
+reuses available glyphs in the original font. For missing characters, choose
+an embeddable system font or a bundled fallback. For joined letters and marks,
+choose a font that covers the whole word. Noto Sans Arabic and Noto Sans
+Devanagari work offline.
+
+Longer replacements can shrink to fit the selected area. Check the reported
+scale and preview before saving. If the text would be too compressed, shorten
+it or try another font. Scans, vertical text, ambiguous reading order, and
+some mixed-script layouts are unsupported. Signed or encrypted PDFs cannot
+be edited.
 
 You can still reorder, rotate, or remove pages and add separate text labels.
 **Save edited PDF** suggests a copy. Reopen the saved file to convert its edited
 text. Incremental saves keep earlier revisions recoverable, including replaced
 text and removed pages. PDF actions remain inert inside the editor.
 
-Liberation fonts are bundled under the SIL Open Font License 1.1, which permits
+Liberation and Noto fonts use the SIL Open Font License 1.1, which permits
 embedding in commercial documents. For system fonts, CocoaPDF checks the
 font's embedding flags. The installed font's license also applies.
 
