@@ -19,27 +19,34 @@ reopened from the session library. **Page layout** shows the source appearance
 alongside the semantic review. The semantic HTML and Markdown exports reflow
 the recovered content.
 
-**Edit PDF (experimental)** lets you select text on the page and replace a
-character, a word, or a run of up to 1,024 characters on one line. The editor
-reuses available glyphs in the original font. For missing characters, choose
-an embeddable system font or a bundled fallback. For joined letters and marks,
-choose a font that covers the whole word. Noto Sans Arabic and Noto Sans
-Devanagari work offline.
+## Edit PDF (experimental)
 
-Longer replacements can shrink to fit the selected area. Check the reported
-scale and preview before saving. If the text would be too compressed, shorten
-it or try another font. Scans, vertical text, ambiguous reading order, and
-some mixed-script layouts are unsupported. Signed or encrypted PDFs cannot
-be edited.
+| Tool | What you can edit |
+| --- | --- |
+| Text | Click a text run and edit its contents. Under **Text format and position**, select original characters and choose **Use selection**. Change font, size, color, spacing, width, angle or position. Select **Drag on page** or enter offsets in points. |
+| Add text | Place a multiline text box, then select it to update its coordinates, alignment, color or line spacing. |
+| Draw | Drag to highlight, draw a line, arrow, rectangle, ellipse or freehand stroke, or insert a PNG or JPEG. Select an added object to update or remove it. |
+| Images | Move, scale, replace or remove one occurrence of a supported image. Replacement uses its existing frame. |
+| Forms | Fill supported single-line text fields and checkboxes. The editor does not run form scripts. |
+| Pages | Rotate or reorder pages, or remove a page when its references allow it. |
 
-You can still reorder, rotate, or remove pages and add separate text labels.
-**Save edited PDF** suggests a copy. Reopen the saved file to convert its edited
-text. Incremental saves keep earlier revisions recoverable, including replaced
-text and removed pages. PDF actions remain inert inside the editor.
+**Automatic** uses the PDF font first. If a glyph is missing, CocoaPDF checks
+available fonts for coverage, family, style and compatible metrics. You can
+also pick a face and choose **Change to the chosen font**. Bundled Liberation
+and Noto fonts are licensed under SIL OFL 1.1 for commercial embedding. System
+fonts must permit editable embedding and their individual licenses still apply.
 
-Liberation and Noto fonts use the SIL Open Font License 1.1, which permits
-embedding in commercial documents. For system fonts, CocoaPDF checks the
-font's embedding flags. The installed font's license also applies.
+Longer text shrinks to fit when possible. Review the scale and preview before
+saving. A single-line replacement can contain up to 1,024 characters. Simple
+text runs support up to 32 separate, nonoverlapping edited ranges. Some complex
+scripts require a whole word. Scans, outlined letters, vertical writing, complex
+clipping, XFA and ambiguous font mappings can prevent edits. Signed and
+encrypted PDFs are blocked.
+
+**Save edited PDF** suggests a copy. Reopen it to convert the revised text.
+The editor checks page references, boxes, annotations and catalog entries
+after writing. Earlier text, images and pages can remain recoverable in the
+incremental PDF. **Do not use these tools for redaction.**
 
 ## Download installers
 
@@ -76,7 +83,7 @@ Development uses the repository's `.venv` if present and otherwise uses
 `python3` on macOS or Linux and `python` on Windows. Set
 `COCOAPDF_DESKTOP_PYTHON` to choose another interpreter. The smoke test opens
 the app, converts a bundled PDF, and checks the source raster, overlays, review
-tabs, zoom, page layout, export controls, and PDF editing. The editor tests also
+tabs, zoom, page layout, export controls, PDF editing, drawing, undo and redo. The editor tests also
 reopen edited PDFs to compare extracted text and the pixels around the edit.
 
 ## Build an installer

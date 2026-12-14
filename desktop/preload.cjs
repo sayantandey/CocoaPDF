@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('cocoaDesktop', {
   save: (filename, bytes) => ipcRenderer.invoke('desktop:save', filename, bytes),
   listFonts: () => ipcRenderer.invoke('desktop:font-list'),
   readFont: (id) => ipcRenderer.invoke('desktop:font-read', id),
+  findCoveringFont: (ids, text) => ipcRenderer.invoke('desktop:font-coverage', ids, text),
   copy: (text) => ipcRenderer.invoke('desktop:copy', text),
   onProgress(callback) {
     if (typeof callback !== 'function') throw new TypeError('Expected a CocoaPDF progress handler.');

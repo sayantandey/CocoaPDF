@@ -1,13 +1,18 @@
 import {
-  inspectPageTextRuns, MAX_REPLACEMENT_CHARACTERS, PdfTextEditError, replacePageTextRuns,
+  inspectPageTextRuns, MAX_REPLACEMENT_CHARACTERS, normalizeTextStyle, PdfTextEditError, replacePageTextRuns,
 } from './pdf-text-edit.mjs';
 import { finalizeShapedFonts, PdfShapeError, shapeReplacement } from './pdf-shaped-text.mjs';
+import { drawVisuals, normalizeVisual } from './pdf-visual-edit.mjs';
+import { editPageImages, inspectPageImages, normalizeImageEdit } from './pdf-image-edit.mjs';
+import { structuralRecord, hasOrphanPage } from './pdf-edit-integrity.mjs';
+import { applyPageFields, inspectPageFields, normalizeFieldEdit } from './pdf-form-edit.mjs';
 
 const MAX_INPUT_BYTES = 64 * 1024 * 1024;
 const MAX_EDITED_BYTES = 72 * 1024 * 1024;
 const MAX_PAGES = 300;
 const MAX_LABELS = 150;
 const MAX_REPLACEMENTS = 150;
+const MAX_VISUALS = 200;
 export { MAX_REPLACEMENT_CHARACTERS };
 export const MAX_EDIT_FONTS = 4;
 
@@ -31,8 +36,9 @@ export function originalPages(count) {
 }
 
 export function isOriginalDraft(pages, count) {
-  return pages.length === count && pages.every(({ source, turn, labels, replacements }, index) => (
+  return pages.length === count && pages.every(({ source, turn, labels, replacements, visuals, imageEdits, fields }, index) => (
     source === index + 1 && turn === 0 && labels.length === 0 && !replacements?.length
+      && !visuals?.length && !imageEdits?.length && !fields?.length
   ));
 }
 
@@ -58,20 +64,59 @@ export function revisePages(pages, source, edit) {
       updated.splice(index, 1);
       break;
     case 'label': {
-      const label = checkLabel({ ...edit.label, turn: page.turn });
-      if (pages.reduce((count, item) => count + item.labels.length, 0) >= MAX_LABELS) {
+      const previous = page.labels[edit.index];
+      if (edit.index !== undefined && (!Number.isInteger(edit.index) || !previous)) reject('Select a text label.');
+      const label = checkLabel({ ...edit.label, turn: previous?.turn ?? page.turn });
+      if (!previous && pages.reduce((count, item) => count + item.labels.length, 0) >= MAX_LABELS) {
         reject('The experimental editor supports up to 150 text labels.');
       }
-      updated[index] = { ...page, labels: [...page.labels, label] };
+      const labels = [...page.labels];
+      labels[edit.index ?? labels.length] = label;
+      updated[index] = { ...page, labels };
+      break;
+    }
+    case 'visual': {
+      const visuals = [...(page.visuals ?? [])];
+      if (edit.index !== undefined && (!Number.isInteger(edit.index) || !visuals[edit.index])) reject('Select a graphic.');
+      const turn = visuals[edit.index]?.turn ?? page.turn;
+      visuals[edit.index ?? visuals.length] = normalizeVisual({ ...edit.visual, turn });
+      updated[index] = { ...page, visuals };
+      break;
+    }
+    case 'remove-addition': {
+      const key = edit.collection;
+      if (!['labels', 'visuals'].includes(key) || !Number.isInteger(edit.index) || !page[key]?.[edit.index]) {
+        reject('Select a label or graphic to remove.');
+      }
+      const entries = page[key].filter((_, i) => i !== edit.index);
+      updated[index] = { ...page, [key]: entries };
+      if (!entries.length && key === 'visuals') delete updated[index].visuals;
+      break;
+    }
+    case 'edit-image': {
+      const image = normalizeImageEdit(edit.image);
+      const imageEdits = (page.imageEdits ?? []).filter((entry) => entry.id !== image.id);
+      if (image.remove || image.imageId || image.dx || image.dy || image.scale !== 100) imageEdits.push(image);
+      updated[index] = { ...page, imageEdits };
+      if (!imageEdits.length) delete updated[index].imageEdits;
+      break;
+    }
+    case 'field': {
+      const field = normalizeFieldEdit(edit.field);
+      const fields = (page.fields ?? []).filter((item) => item.id !== field.id);
+      if (edit.original !== field.value) fields.push(field);
+      updated[index] = { ...page, fields };
+      if (!fields.length) delete updated[index].fields;
       break;
     }
     case 'replace-text': {
       const replacement = checkReplacement(edit.replacement);
       const previous = page.replacements?.find((item) => item.id === replacement.id);
-      if (previous?.text === replacement.text && previous.fontId === replacement.fontId) return pages;
-      if (!previous && replacement.text === replacement.original) return pages;
+      if (JSON.stringify(previous) === JSON.stringify(replacement)) return pages;
+      const changed = replacement.text !== replacement.original || replacement.style || replacement.spans;
+      if (!previous && !changed) return pages;
       const replacements = (page.replacements || []).filter((item) => item.id !== replacement.id);
-      if (replacement.text !== replacement.original) replacements.push(replacement);
+      if (changed) replacements.push(replacement);
       replacements.sort((left, right) => left.id.localeCompare(right.id));
       updated[index] = { ...page, replacements };
       if (!replacements.length) delete updated[index].replacements;
@@ -83,18 +128,33 @@ export function revisePages(pages, source, edit) {
   return updated;
 }
 
+function checkFontId(fontId) {
+  if (fontId !== undefined && (typeof fontId !== 'string' || !/^[a-z\d:_-]{1,128}$/i.test(fontId))) {
+    reject('Choose a valid font from the available fonts.');
+  }
+}
+
 function checkLabel(label) {
   if (!label || typeof label.text !== 'string') reject('Enter text to place on the page.');
-  const text = label.text.trim().normalize('NFC');
-  if (!text || text.length > 160 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text)) {
+  const text = label.text.trim().replace(/\r\n?/g, '\n').normalize('NFC');
+  const multiline = label.multiline === true;
+  if (!multiline && (text.length > 160 || text.includes('\n'))) {
     reject('Enter a single line of text with at most 160 characters.');
+  }
+  if (!text || text.length > 2048 || !text.isWellFormed() || text.split('\n').length > 32
+      || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text.replaceAll('\n', ''))) {
+    reject('Enter up to 32 lines and 2,048 characters.');
   }
   const { x, y, size, turn } = label;
   if (![x, y].every((v) => Number.isFinite(v) && v >= 0 && v <= 1)
-      || !Number.isInteger(size) || size < 8 || size > 32 || !angles.includes(turn)) {
+      || !Number.isFinite(size) || size < 4 || size > 200 || !angles.includes(turn)) {
     reject('The text position or font size is invalid.');
   }
-  return { text, x, y, size, turn };
+  const { fontId, color = '#1a2942', align = 'left', leading = 1.3 } = label;
+  checkFontId(fontId);
+  if (typeof color !== 'string' || !/^#[a-f0-9]{6}$/i.test(color) || !['left', 'center', 'right'].includes(align)
+      || !Number.isFinite(leading) || leading < 1 || leading > 3) reject('Invalid text box styling.');
+  return { text, x, y, size, turn, multiline, fontId, color, align, leading };
 }
 
 function checkReplacement(replacement) {
@@ -105,10 +165,33 @@ function checkReplacement(replacement) {
       || !text.isWellFormed()) {
     reject('Choose an editable text run and enter a single line of replacement text.');
   }
-  if (fontId !== undefined && (typeof fontId !== 'string' || !/^[a-z\d:_-]{1,128}$/i.test(fontId))) {
-    reject('Choose a valid font from the available fonts.');
+  checkFontId(fontId);
+  const checked = { id, original, text };
+  if (fontId !== undefined) checked.fontId = fontId;
+  const style = normalizeTextStyle(replacement.style, original);
+  if (style) checked.style = style;
+  else if (text !== original && replacement.style?.start !== undefined) {
+    // Keep an unformatted selection in the draft. A later, disjoint edit
+    // addresses the original glyph indices even if this one changed length.
+    const { start, end } = replacement.style;
+    if (start !== 0 || end !== original.length) checked.style = { start, end };
   }
-  return fontId === undefined ? { id, original, text } : { id, original, text, fontId };
+  if (replacement.spans !== undefined) {
+    if (!Array.isArray(replacement.spans) || !replacement.spans.length || replacement.spans.length > 32) {
+      reject('Apply up to 32 independent styles to one run.');
+    }
+    checked.spans = replacement.spans.map((span) => {
+      const range = normalizeTextStyle(span?.style, original);
+      const { start, end } = span?.style ?? {};
+      if (!Number.isInteger(start) || !Number.isInteger(end) || typeof span.text !== 'string' || !span.text.isWellFormed()
+          || span.text.length > 2 * MAX_REPLACEMENT_CHARACTERS || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(span.text)) {
+        reject('Select a complete range of original characters to format.');
+      }
+      checkFontId(span.fontId);
+      return { style: { ...range, start, end }, text: span.text, fontId: span.fontId };
+    });
+  }
+  return checked;
 }
 
 function checkDraft(draft, sourceCount) {
@@ -116,6 +199,8 @@ function checkDraft(draft, sourceCount) {
   const seen = new Set();
   const fontIds = new Set();
   let labelCount = 0;
+  let visualCount = 0;
+  let fieldCount = 0;
   let replacementCount = 0;
   for (const page of draft) {
     if (!page || !Number.isInteger(page.source) || page.source < 1 || page.source > sourceCount
@@ -125,17 +210,34 @@ function checkDraft(draft, sourceCount) {
     seen.add(page.source);
     labelCount += page.labels.length;
     if (labelCount > MAX_LABELS) reject('The experimental editor supports up to 150 text labels.');
-    page.labels.forEach(checkLabel);
+    for (const label of page.labels) {
+      const { fontId } = checkLabel(label);
+      if (fontId) fontIds.add(fontId);
+    }
+    for (const key of ['visuals', 'imageEdits']) {
+      if (page[key] === undefined) continue;
+      if (!Array.isArray(page[key])) reject('The graphic list is invalid.');
+      visualCount += page[key].length;
+      if (visualCount > MAX_VISUALS) reject('Use up to 200 graphics and image changes per document.');
+      page[key].forEach(key === 'visuals' ? normalizeVisual : normalizeImageEdit);
+    }
+    if (page.fields !== undefined) {
+      if (!Array.isArray(page.fields)) reject('The form field list is invalid.');
+      fieldCount += page.fields.length;
+      if (fieldCount > 200) reject('Fill up to 200 form fields per PDF.');
+      page.fields.forEach(normalizeFieldEdit);
+    }
     if (page.replacements === undefined) continue;
     if (!Array.isArray(page.replacements)) reject('The text replacement list is invalid.');
     replacementCount += page.replacements.length;
     if (replacementCount > MAX_REPLACEMENTS) reject('The editor supports up to 150 text replacements per PDF.');
     const ids = new Set();
     for (const replacement of page.replacements) {
-      const { id, fontId } = checkReplacement(replacement);
+      const { id, fontId, spans } = checkReplacement(replacement);
       if (ids.has(id)) reject('Apply one replacement per source text run.');
       ids.add(id);
       if (fontId) fontIds.add(fontId);
+      for (const span of spans ?? []) if (span.fontId) fontIds.add(span.fontId);
     }
   }
   if (fontIds.size > MAX_EDIT_FONTS) reject('Choose up to four fallback fonts per PDF.');
@@ -188,12 +290,15 @@ export async function inspectEditablePdf(lib, bytes) {
 }
 
 export async function createEditablePdfInspector(lib, bytes) {
-  const { pages } = await readEditablePdf(lib, bytes);
+  const { doc, pages } = await readEditablePdf(lib, bytes);
   return {
     count: pages.length,
     inspectPage(number) {
       if (!Number.isInteger(number) || number < 1 || number > pages.length) reject('Choose an existing page.');
-      return inspectPageTextRuns(lib, pages[number - 1]);
+      const page = pages[number - 1];
+      let images = [];
+      try { images = inspectPageImages(lib, page); } catch { /* Other edit tools remain available. */ }
+      return { ...inspectPageTextRuns(lib, page), images, fields: inspectPageFields(lib, doc, page) };
     },
   };
 }
@@ -221,14 +326,15 @@ function isolatePageContent(lib, page) {
   const node = page.node;
   const key = lib.PDFName.of;
   const contents = node.Contents();
-  if (contents instanceof lib.PDFArray) node.set(key('Contents'), contents.clone());
-
-  // PDF resources and content arrays can be shared by multiple pages.
-  // Give this page its own dictionaries before drawText adds a font.
-  const resources = node.Resources()?.clone();
-  if (!resources) return;
-  const fonts = resources.lookupMaybe(key('Font'), lib.PDFDict);
-  if (fonts) resources.set(key('Font'), fonts.clone());
+  const original = contents instanceof lib.PDFArray ? contents.asArray() : contents ? [node.get(key('Contents'))] : [];
+  const context = node.context;
+  const wrapped = original.length ? [context.getPushGraphicsStateContentStream(), ...original,
+    context.getPopGraphicsStateContentStream()] : [];
+  node.set(key('Contents'), context.obj(wrapped));
+  const resources = node.Resources()?.clone() ?? context.obj({});
+  for (const group of ['Font', 'XObject', 'ExtGState']) {
+    resources.set(key(group), resources.lookupMaybe(key(group), lib.PDFDict)?.clone() ?? context.obj({}));
+  }
   node.set(key('Resources'), resources);
 }
 
@@ -245,32 +351,69 @@ export function pagePoint(box, angle, rightward, downward) {
   }
 }
 
-function placeLabel(lib, page, font, characters, rawLabel, baseRotation) {
-  const label = checkLabel(rawLabel);
+async function placeLabel(lib, page, label, baseRotation, font, shapeText) {
   const box = visibleBox(page);
   const angle = normalizeAngle(baseRotation + label.turn);
-  if (!angles.includes(angle)) reject('This page has an unsupported rotation.');
   const wide = angle % 180 ? box.height : box.width;
   const tall = angle % 180 ? box.width : box.height;
-  if ([...label.text].some((character) => !characters.has(character.codePointAt(0)))) {
-    reject('This text contains characters outside the editor’s built-in Helvetica character set.');
+  const { size, fontId } = label;
+  const lines = label.text.split('\n');
+  const characters = new Set(font.getCharacterSet());
+  const measured = [];
+  for (const text of lines) {
+    if (!text.trim()) {
+      measured.push(null);
+      continue;
+    }
+    if ([...text].some((character) => !characters.has(character.codePointAt(0)))) {
+      throw new PdfEditError(fontId ? 'The selected font cannot display this text.' :
+        'This text contains characters outside the editor’s built-in Helvetica character set.', 'FONT_REQUIRED');
+    }
+    if (fontId && /[\p{M}\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Devanagari}]/u.test(text)) {
+      const shaped = shapeText(fontId, text);
+      measured.push({
+        width: (Math.max(shaped.advance, shaped.inkRight) - shaped.inkLeft) * size / 1000,
+        left: shaped.inkLeft * size / 1000, ascent: shaped.ascent * size / 1000,
+        descent: -shaped.descent * size / 1000, ref: shaped.font.ref, paint: shaped.operators({ size }),
+      });
+    } else {
+      const ascent = font.heightAtSize(size, { descender: false });
+      measured.push({ width: font.widthOfTextAtSize(text, size), left: 0, ascent,
+        descent: Math.max(0, font.heightAtSize(size) - ascent), ref: font.ref, paint: font.encodeText(text) + ' Tj' });
+    }
   }
-  const textWidth = font.widthOfTextAtSize(label.text, label.size);
-  const aboveBaseline = font.heightAtSize(label.size, { descender: false });
-  const belowBaseline = Math.max(0, font.heightAtSize(label.size) - aboveBaseline);
+  const width = Math.max(...measured.map((line) => line?.width ?? 0));
+  const above = Math.max(...measured.map((line) => line?.ascent ?? 0));
+  const below = Math.max(...measured.map((line) => line?.descent ?? 0));
+  const step = Math.max(above + below, label.leading * size);
+  const height = above + below + step * (lines.length - 1);
   const margin = 2;
-  if (textWidth + margin * 2 > wide || aboveBaseline + belowBaseline + margin * 2 > tall) {
-    reject('The text will not fit on this page. Shorten it or choose a smaller font size.');
+  if (width + margin * 2 > wide || height + margin * 2 > tall) {
+    reject('The text will not fit on this page. Break it into lines or use a smaller size.');
   }
-  const rightward = Math.min(Math.max(label.x * wide, margin), wide - textWidth - margin);
-  const downward = Math.min(Math.max(label.y * tall, aboveBaseline + margin), tall - belowBaseline - margin);
-  page.drawText(label.text, {
-    ...pagePoint(box, angle, rightward, downward),
-    rotate: lib.degrees(angle),
-    size: label.size,
-    font,
-    color: lib.rgb(0.10, 0.16, 0.26),
-  });
+  const align = { left: 0, center: 0.5, right: 1 }[label.align];
+  const x = Math.min(Math.max(label.x * wide - width * align, margin), wide - width - margin);
+  const y = Math.min(Math.max(label.y * tall - above, margin), tall - height - margin);
+  const number = (value) => lib.PDFNumber.of(value).toString();
+  const color = label.color.slice(1).match(/../g).map((channel) => number(parseInt(channel, 16) / 255));
+  const commands = ['q', color.join(' ') + ' rg', 'BT', '0 Tc 0 Tw 0 Ts 100 Tz 0 Tr'];
+  const fonts = page.node.Resources().lookup(lib.PDFName.of('Font'), lib.PDFDict);
+  const names = new Map();
+  const axes = ['1 0 0 1', '0 1 -1 0', '-1 0 0 -1', '0 -1 1 0'][angle / 90];
+  for (const [index, line] of measured.entries()) {
+    if (!line) continue;
+    if (!names.has(line.ref)) {
+      const key = fonts.uniqueKey('CocoaPDFLabel');
+      names.set(line.ref, key);
+      fonts.set(key, line.ref);
+    }
+    const at = pagePoint(box, angle, x + (width - line.width) * align - line.left, y + above + step * index);
+    commands.push(names.get(line.ref) + ' ' + number(size) + ' Tf',
+      axes + ' ' + number(at.x) + ' ' + number(at.y) + ' Tm', line.paint);
+  }
+  commands.push('ET', 'Q', '');
+  const ctx = page.node.context;
+  page.node.Contents().push(ctx.register(ctx.flateStream(commands.join('\n'))));
 }
 
 function setPageOrder(lib, doc, keptPages) {
@@ -293,15 +436,15 @@ function setPageOrder(lib, doc, keptPages) {
   for (const page of keptPages) page.node.setParent(parent);
 }
 
-export async function writeEditedPdf(lib, bytes, draft, { fontkit, fonts = new Map(), fits } = {}) {
+export async function writeEditedPdf(lib, bytes, draft, { fontkit, fonts = new Map(), images = new Map(), fits } = {}) {
   const { doc, pages } = await readEditablePdf(lib, bytes);
   checkDraft(draft, pages.length);
   if (isOriginalDraft(draft, pages.length)) return bytes.slice();
+  const expectedStructure = structuralRecord(lib, doc, pages, draft);
 
-  const font = draft.some((entry) => entry.labels.length)
+  const font = draft.some((entry) => entry.labels.some((label) => !label.fontId))
     ? await doc.embedFont(lib.StandardFonts.Helvetica)
     : null;
-  const characters = font ? new Set(font.getCharacterSet()) : null;
   const fitReports = [];
   const shaping = { lib, document: doc, fontkit, cache: new Map() };
   const shapeText = (id, text) => {
@@ -329,27 +472,42 @@ export async function writeEditedPdf(lib, bytes, draft, { fontkit, fonts = new M
     const page = pages[entry.source - 1];
     const baseRotation = page.getRotation().angle;
     const angle = normalizeAngle(baseRotation + entry.turn);
-    if ((entry.turn || entry.labels.length) && !angles.includes(normalizeAngle(baseRotation))) {
+    if ((entry.turn || entry.labels.length || entry.visuals?.length) && !angles.includes(normalizeAngle(baseRotation))) {
       reject('This page has an unsupported rotation.');
     }
     if (entry.replacements?.length) {
       try {
-        const reports = await replacePageTextRuns(lib, page, entry.replacements, { getFallbackFont, shapeText });
+        const reports = await replacePageTextRuns(lib, page, entry.replacements.map(checkReplacement), { getFallbackFont, shapeText });
         for (const report of reports) fitReports.push({ page: entry.source, ...report });
       } catch (error) {
         if (error instanceof PdfTextEditError || error instanceof PdfShapeError) {
-          throw new PdfEditError(error.message, error.code);
+          throw Object.assign(new PdfEditError(error.message, error.code), { missing: error.missing });
         }
         throw error;
       }
     }
-    if (entry.labels.length) isolatePageContent(lib, page);
-    for (const label of entry.labels) placeLabel(lib, page, font, characters, label, baseRotation);
+    if (entry.fields?.length) await applyPageFields(lib, doc, page, entry.fields);
+    if (entry.imageEdits?.length) {
+      const reports = await editPageImages(lib, doc, page, entry.imageEdits, images);
+      for (const report of reports) fitReports.push({ page: entry.source, ...report });
+    }
+    if (entry.labels.length || entry.visuals?.length) isolatePageContent(lib, page);
+    for (const raw of entry.labels) {
+      const label = checkLabel(raw);
+      const face = label.fontId ? await getFallbackFont(label.fontId) : font;
+      await placeLabel(lib, page, label, baseRotation, face, shapeText);
+    }
+    if (entry.visuals?.length) await drawVisuals(lib, doc, page, entry.visuals, baseRotation, images);
     if (entry.turn) page.setRotation(lib.degrees(angle));
   }
 
   if (draft.length !== pages.length || draft.some((entry, index) => entry.source !== index + 1)) {
-    setPageOrder(lib, doc, draft.map((entry) => pages[entry.source - 1]));
+    const kept = draft.map((entry) => pages[entry.source - 1]);
+    setPageOrder(lib, doc, kept);
+    const removed = pages.filter((page) => !kept.includes(page));
+    if (removed.length && hasOrphanPage(lib, doc, removed)) {
+      reject('A link, bookmark, form or tagged element still references this page. Keep it to preserve those references.');
+    }
   }
   try {
     await finalizeShapedFonts(shaping);
@@ -361,6 +519,10 @@ export async function writeEditedPdf(lib, bytes, draft, { fontkit, fonts = new M
   if (updated.byteLength > MAX_EDITED_BYTES) reject('The edited PDF exceeds the 72 MiB save limit.');
   if (updated.byteLength <= bytes.byteLength || bytes.some((value, index) => value !== updated[index])) {
     reject('The editor could not preserve the original PDF bytes.');
+  }
+  const reopened = await lib.PDFDocument.load(updated, { throwOnInvalidObject: true, updateMetadata: false, preserveXFA: true });
+  if (structuralRecord(lib, reopened, reopened.getPages()) !== expectedStructure) {
+    reject('The saved page structure, annotations or document references changed unexpectedly. Your previous version is intact.');
   }
   fits?.push(...fitReports);
   return updated;

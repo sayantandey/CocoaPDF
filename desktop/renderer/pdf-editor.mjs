@@ -1,12 +1,19 @@
 import { safeDocumentName } from './export.mjs';
+import { editorToolbar, labelPanel, graphicsPanels } from './pdf-editor-panels.mjs';
+import { mountEditorTools, referencedImages } from './pdf-editor-tools.mjs';
 import { PdfSource } from './pdf-source.mjs';
-import { DEFAULT_TEXT_SIZE, isOriginalDraft, MAX_REPLACEMENT_CHARACTERS, originalPages, revisePages } from './pdf-edit-model.mjs';
-import { collectEditFonts } from './pdf-editor-fonts.mjs';
+import { isOriginalDraft, MAX_REPLACEMENT_CHARACTERS, originalPages, revisePages } from './pdf-edit-model.mjs';
+import { collectEditFonts, resolveFallbackFont } from './pdf-editor-fonts.mjs';
+import {
+  editedSpans, mergeRangeEdit, precisionMarkup, rangeEditContext, sameRange, setRangeFallback,
+  snapTextRange, spanAt, styleKey,
+} from './pdf-editor-precision.mjs';
 
 const sessions = new WeakMap();
 const WORKER_TIMEOUT = 30_000;
 const MAX_UNDO = 40;
 const TEXT_PAGE_CACHE = 12;
+const ORIGINAL_ONLY = '~original';
 const METRIC_FAMILIES = {
   helvetica: 'liberationsans',
   arial: 'liberationsans',
@@ -84,12 +91,12 @@ function workerClient() {
   let closed = false;
   const queue = [];
 
-  const settle = (value, message, code) => {
+  const settle = (value, message, code, missing) => {
     if (!pending) return;
     const { resolve, reject, timer } = pending;
     pending = null;
     clearTimeout(timer);
-    if (message) reject(Object.assign(new Error(message), { code }));
+    if (message) reject(Object.assign(new Error(message), { code, missing }));
     else resolve(value);
     pump();
   };
@@ -113,7 +120,7 @@ function workerClient() {
     }
   };
   worker.onmessage = ({ data }) => {
-    if (pending?.id === data.id) settle(data, data.error, data.code);
+    if (pending?.id === data.id) settle(data, data.error, data.code, data.missing);
   };
   worker.onerror = () => close('The PDF editor could not start. Reopen this view to try again.');
   worker.onmessageerror = () => close('The PDF editor could not read its response. Reopen this view to try again.');
@@ -138,6 +145,7 @@ function headerMarkup() {
     </div>
     <div class="pdf-edit-actions">
       <button class="btn" type="button" data-pdf-edit-action="undo">Undo</button>
+      <button class="btn" type="button" data-pdf-edit-action="redo">Redo</button>
       <button class="btn" type="button" data-pdf-edit-action="reset">Reset</button>
       <button class="btn pri" type="button" data-pdf-edit-action="save">Save edited PDF</button>
     </div>
@@ -150,7 +158,7 @@ function sidebarMarkup() {
       <div class="pdf-edit-section-title"><h3>Pages</h3><span class="num" data-pdf-edit-count></span></div>
       <ol class="pdf-edit-page-list" data-pdf-edit-pages aria-label="Page order"></ol>
     </div>
-    <div class="pdf-edit-tools">
+    <div class="pdf-edit-tools" data-panel="pages" hidden>
       <div class="pdf-edit-section-title"><h3>Selected page</h3><span class="num pdf-edit-position"></span></div>
       <div class="pdf-edit-buttons">
         <button class="btn" type="button" data-pdf-edit-action="move-up">Move up</button>
@@ -160,7 +168,7 @@ function sidebarMarkup() {
         <button class="btn pdf-edit-remove" type="button" data-pdf-edit-action="remove">Remove page</button>
       </div>
     </div>
-    <section class="pdf-edit-tools pdf-edit-replace" aria-label="Replace PDF text">
+    <section class="pdf-edit-tools pdf-edit-replace" data-panel="text" aria-label="Replace PDF text">
       <div class="pdf-edit-section-title"><h3>Replace text</h3></div>
       <p class="pdf-edit-tip" data-pdf-edit-text-status aria-live="polite">Reading editable text…</p>
       <label class="pdf-edit-field">Text on this page
@@ -176,27 +184,12 @@ function sidebarMarkup() {
       </label>
       <p class="pdf-edit-tip pdf-edit-fidelity" data-pdf-edit-fidelity aria-live="polite"></p>
       <p class="pdf-edit-fit" id="pdf-edit-fit" data-pdf-edit-fit role="status" aria-live="polite"></p>
-      <p class="pdf-edit-tip">CocoaPDF keeps edits within the selected text area. The amount that fits depends on the characters and font.</p>
+      <p class="pdf-edit-tip">Replacement text fits in its original area unless you adjust its format or position.</p>
+      ${precisionMarkup()}
       <button type="button" class="btn" data-pdf-edit-action="replace-text">Apply replacement</button>
     </section>
-    <div class="pdf-edit-tools">
-      <div class="pdf-edit-section-title"><h3>Add text</h3></div>
-      <label class="pdf-edit-field">Text label
-        <input class="inp" type="text" data-pdf-edit-label maxlength="160" placeholder="Type a short note">
-      </label>
-      <label class="pdf-edit-field pdf-edit-size">Font size
-        <select class="inp" data-pdf-edit-size>
-          <option value="10">10 pt</option><option value="14" selected>14 pt</option>
-          <option value="18">18 pt</option><option value="24">24 pt</option>
-          <option value="32">32 pt</option>
-        </select>
-      </label>
-      <div class="pdf-edit-buttons">
-        <button type="button" class="btn" data-pdf-edit-action="begin-label" aria-pressed="false">Place on page</button>
-        <button type="button" class="btn" data-pdf-edit-action="center-label">Place at center</button>
-      </div>
-      <p class="pdf-edit-tip">Use characters supported by Helvetica.</p>
-    </div>
+    ${labelPanel()}
+    ${graphicsPanels()}
   </aside>`;
 }
 
@@ -206,6 +199,7 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
   root.className = 'pdf-editor';
   root.setAttribute('aria-label', 'Experimental PDF editor');
   root.innerHTML = `${headerMarkup()}
+    ${editorToolbar()}
     <div class="pdf-edit-desk">${sidebarMarkup()}
       <div class="pdf-edit-preview">
         <p class="pdf-edit-status" role="status" aria-live="polite"></p>
@@ -234,6 +228,13 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
   const fitFeedback = query('[data-pdf-edit-fit]');
   const fontSelect = query('[data-pdf-edit-font]');
   const fidelity = query('[data-pdf-edit-fidelity]');
+  const precisionFields = query('[data-pdf-edit-precision]');
+  const originalRange = query('[data-pdf-edit-original-range]');
+  const rangeStatus = query('[data-pdf-edit-range]');
+  const colorEnabled = query('[data-pdf-edit-color-enabled]');
+  const styleInputs = new Map([...precisionFields.querySelectorAll('[data-pdf-edit-style]')].map((element) => (
+    [element.dataset.pdfEditStyle, element]
+  )));
   query('[data-pdf-edit-name]').textContent = item.name;
   let state = sessions.get(item);
   let client;
@@ -255,8 +256,19 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
   let textLayer;
   let paintRequest = 0;
   let fittingSelection = null;
+  let moveText = false;
+  let activeDrag = null;
+  let draggedRun = null;
   const textPages = new Map();
   const fontCache = new Map();
+
+  const tools = mountEditorTools(root, {
+    current: () => ({ viewer, state, locked: busy || !alive || !rendered }),
+    cancelPlacement: () => { placing = false; moveText = false; },
+    refresh: syncControls,
+    announce,
+    edit: (request) => changePages(revisePages(state.pages, state.active, request), state.active),
+  });
 
   function announce(message, error = false) {
     status.textContent = message;
@@ -293,13 +305,14 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
     const change = currentReplacement(run);
     const appliedText = change?.text ?? run.text;
     const appliedFont = change?.fontId ?? '';
+    const appliedStyle = styleKey(change?.style);
     const existing = state.textSelections.get(state.active);
-    if (existing?.id === run.id
-        && existing.appliedText === appliedText && existing.appliedFont === appliedFont) {
+    if (existing?.id === run.id && existing.appliedRun === change) {
       return existing;
     }
     const selection = {
-      id: run.id, text: appliedText, fontId: appliedFont, appliedText, appliedFont,
+      id: run.id, text: appliedText, fontId: appliedFont, style: { ...change?.style },
+      appliedText, appliedFont, appliedStyle, appliedFontChoice: appliedFont, appliedRun: change,
     };
     state.textSelections.set(state.active, selection);
     return selection;
@@ -324,7 +337,8 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
     renderedFonts = fonts;
     renderedFontRun = run;
     renderedScripts = scriptKey;
-    const defaultFont = option('', original ? `Original font · ${original}` : 'Original font');
+    const defaultFont = option('', original ? `Automatic · ${original}` : 'Automatic fallback');
+    const originalOnly = option(ORIGINAL_ONLY, 'Original font only');
     const groups = new Map();
     let closestMatchShown = false;
     for (const { font: entry, match, script } of rankedFonts(run, fonts, scripts)) {
@@ -339,7 +353,7 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
       }
       groups.get(source).append(option(entry.id, `${entry.family} ${entry.style}`.trim()));
     }
-    fontSelect.replaceChildren(defaultFont, ...groups.values());
+    fontSelect.replaceChildren(defaultFont, originalOnly, ...groups.values());
   }
 
   function renderTextControls() {
@@ -363,6 +377,7 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
     renderFontOptions(run, selection?.text);
     if (replacementInput.value !== (selection?.text ?? '')) replacementInput.value = selection?.text ?? '';
     fontSelect.value = selection?.fontId || '';
+    renderPrecisionControls(run, selection);
     syncControls();
   }
 
@@ -384,21 +399,101 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
   function activateRun(id, focusInput = false) {
     const run = activeTextPage()?.runs.find((candidate) => candidate.id === id);
     if (!run) state.textSelections.delete(state.active);
-    else {
-      const change = currentReplacement(run);
-      const existing = state.textSelections.get(state.active);
-      if (existing?.id !== run.id) {
-        const text = change?.text ?? run.text;
-        const fontId = change?.fontId || '';
-        state.textSelections.set(state.active, { id: run.id, text, fontId, appliedText: text, appliedFont: fontId });
-      }
-    }
+    else selectionFor(run);
     placing = false;
+    moveText = false;
     renderTextControls();
     if (focusInput && !replacementInput.disabled) {
       replacementInput.focus();
       replacementInput.select();
     }
+  }
+
+  function renderPrecisionControls(run, selection) {
+    const style = selection?.style || {};
+    if (originalRange.value !== (run?.text || '')) originalRange.value = run?.text || '';
+    for (const [name, element] of styleInputs) {
+      if (name === 'fontOverride') element.checked = style.fontOverride === true;
+      else if (name === 'color') element.value = style.color || run?.color || '#000000';
+      else if (element.value !== String(style[name] ?? '')) element.value = style[name] ?? '';
+    }
+    colorEnabled.checked = Boolean(style.color);
+    styleInputs.get('size').placeholder = String(run?.size ? Math.round(run.size * 100) / 100 : '');
+  }
+
+  function updatePrecision() {
+    const run = selectedRun();
+    const selection = selectionFor(run);
+    if (!selection) return;
+    const style = { start: selection.style.start, end: selection.style.end };
+    selection.invalidStyle = false;
+    for (const [name, element] of styleInputs) {
+      if (name === 'fontOverride') {
+        if (element.checked) style.fontOverride = true;
+      } else if (name === 'color') {
+        if (colorEnabled.checked) style.color = element.value;
+      } else if (!element.validity.valid) selection.invalidStyle = true;
+      else if (element.value !== '') {
+        const defaultValue = { size: run.size, scale: 100 }[name] ?? 0;
+        if (element.valueAsNumber !== defaultValue) style[name] = element.valueAsNumber;
+      }
+    }
+    if (style.start === undefined) delete style.start;
+    if (style.end === undefined) delete style.end;
+    selection.style = style;
+    selection.failure = null;
+    syncControls();
+  }
+
+  function changeTextRange(useSelected) {
+    const run = selectedRun();
+    const selection = selectionFor(run);
+    if (!selection) return;
+    const previous = currentReplacement(run);
+    let range;
+    if (useSelected) {
+      range = snapTextRange(run.glyphs, originalRange.selectionStart, originalRange.selectionEnd);
+      if (!range) {
+        announce('Highlight the original characters you want to edit.', true);
+        originalRange.focus();
+        return;
+      }
+      try {
+        rangeEditContext(run.text, previous, range);
+      } catch (error) {
+        announce(error.message, true);
+        return;
+      }
+      if (sameRange(selection.style, range)) return;
+    }
+    const span = range ? spanAt(previous, range) : null;
+    selection.text = previous?.text ?? run.text;
+    selection.style = { ...(span?.style || range) };
+    selection.fontId = span?.fontId || '';
+    selection.appliedFont = span?.fontId || '';
+    selection.appliedFontChoice = selection.fontId;
+    selection.appliedStyle = styleKey(selection.style);
+    selection.invalidStyle = false;
+    selection.clearAll = false;
+    selection.failure = null;
+    renderTextControls();
+    void renderTextTargets();
+  }
+
+  function precisionError(run, selection) {
+    if (!selection) return '';
+    if (selection.invalidStyle) return 'Enter a number inside the shown formatting limits.';
+    if (selection.style.start !== undefined) {
+      try {
+        mergeRangeEdit({ original: run.text, text: selection.text, style: selection.style }, currentReplacement(run));
+      } catch (error) {
+        return error.message;
+      }
+    }
+    if (selection.style.fontOverride && (!selection.fontId || selection.fontId === ORIGINAL_ONLY)) {
+      return 'Choose a font in the list to change the font for this range.';
+    }
+    return '';
   }
 
   async function loadPageText() {
@@ -431,8 +526,27 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
     const request = ++paintRequest;
     const number = state.pages.findIndex((page) => page.source === state.active) + 1;
     const runs = details.runs.filter((run) => Array.isArray(run.bounds) && run.bounds.length === 4);
+    const selected = selectedRun();
+    const style = selectionFor(selected)?.style;
+    const selectedFit = selected && state.fits?.get(fitKey(state.active, selected.id));
+    const scopedFit = selectedFit?.spans
+      ? selectedFit.spans.find((span) => sameRange(span, style)) : selectedFit;
+    const rectangles = runs.map((run) => {
+      const fit = state.fits?.get(fitKey(state.active, run.id));
+      return run === selected && style?.start !== undefined ? scopedFit?.bounds || run.bounds : fit?.bounds || run.bounds;
+    });
+    if (style?.start !== undefined && selected.glyphs && !scopedFit?.bounds) {
+      const boxes = selected.glyphs
+        .filter((glyph) => glyph.start >= style.start && glyph.end <= style.end)
+        .map((glyph) => glyph.bounds)
+        .filter((box) => Array.isArray(box) && box.length === 4 && box.every(Number.isFinite));
+      if (boxes.length) rectangles.push([
+        Math.min(...boxes.map((box) => box[0])), Math.min(...boxes.map((box) => box[1])),
+        Math.max(...boxes.map((box) => box[2])), Math.max(...boxes.map((box) => box[3])),
+      ]);
+    }
     try {
-      const bounds = await viewer.pageTextBounds(number, runs.map((run) => run.bounds));
+      const bounds = await viewer.pageTextBounds(number, rectangles);
       if (!alive || layer !== textLayer || request !== paintRequest) return;
       const targets = [];
       for (const [index, run] of runs.entries()) {
@@ -453,6 +567,17 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
         hit.style.height = `${(bottom - top) * 100}%`;
         targets.push(hit);
       }
+      if (bounds.length > runs.length && bounds.at(-1)) {
+        const [left, top, right, bottom] = bounds.at(-1);
+        const marker = el.createElement('span');
+        marker.className = 'pdf-edit-range-marker';
+        marker.style.left = `${left * 100}%`;
+        marker.style.top = `${top * 100}%`;
+        marker.style.width = `${(right - left) * 100}%`;
+        marker.style.height = `${(bottom - top) * 100}%`;
+        marker.setAttribute('aria-hidden', 'true');
+        targets.push(marker);
+      }
       layer.replaceChildren(...targets);
       syncControls();
     } catch {
@@ -460,11 +585,14 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
     }
   }
 
-  function syncFitFeedback(run, selection, unchanged, overLimit) {
+  function syncFitFeedback(run, selection, unchanged, overLimit, styleError) {
     let message = '';
     let fitState = '';
     if (selection && run.editable !== false) {
-      if (overLimit) {
+      if (styleError) {
+        fitState = 'refused';
+        message = styleError;
+      } else if (overLimit) {
         fitState = 'limit';
         message = 'Shorten the replacement to check how it fits.';
       } else if (busy && fittingSelection === selection) {
@@ -483,10 +611,11 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
         const fit = state.fits?.get(fitKey(state.active, run.id));
         const x = Math.round((fit?.scaleX ?? 1) * 100);
         const y = Math.round((fit?.scaleY ?? 1) * 100);
-        fitState = x < 100 || y < 100 ? 'scaled' : 'original';
-        message = fitState === 'scaled'
-          ? `Auto-fit to ${x}% width and ${y}% height of the original glyphs.`
-          : 'The text fits at its original scale.';
+        const styled = Object.keys(currentReplacement(run)?.style || {}).length > 0;
+        fitState = styled ? 'styled' : x < 100 || y < 100 ? 'scaled' : 'original';
+        if (styled) message = 'Text formatting and position applied.';
+        else if (fitState === 'scaled') message = `Auto-fit to ${x}% width and ${y}% height of the original glyphs.`;
+        else message = 'The text fits at its original scale.';
         if (fit?.shaped) message += ' The preview uses script shaping.';
       }
     }
@@ -503,20 +632,32 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
     const readonly = !run || run.editable === false;
     const length = replacementLength(selection?.text || '');
     const overLimit = length > MAX_REPLACEMENT_CHARACTERS;
+    const styleError = precisionError(run, selection);
+    const keyedStyle = styleKey(selection?.style);
+    const styleChanged = selection && keyedStyle !== selection.appliedStyle
+      && (Object.keys(selection.style).some((name) => name !== 'start' && name !== 'end')
+        || Boolean(currentReplacement(run)?.style));
     const unchanged = !selection || (
       selection.text === selection.appliedText
-      && (selection.text === run.text || selection.fontId === selection.appliedFont)
+      && !styleChanged
+      && !selection.clearAll
+      && (selection.text === run.text && !selection.style.fontOverride || selection.fontId === selection.appliedFontChoice)
     );
     const blocked = {
       'move-up': index <= 0,
       'move-down': index >= count - 1,
       'remove': count <= 1,
       'undo': !state?.undo.length,
+      'redo': !state?.redo?.length,
       'reset': !state || isOriginalDraft(state.pages, state.count),
       'save': !state || isOriginalDraft(state.pages, state.count) || !previewBytes,
       'begin-label': !input.value.trim() || !rendered,
       'center-label': !input.value.trim() || !rendered,
-      'replace-text': readonly || unchanged || overLimit || placing,
+      'replace-text': readonly || unchanged || overLimit || placing || Boolean(styleError),
+      'select-range': readonly || !run?.glyphs?.length || placing,
+      'whole-run': readonly || selection?.style.start === undefined || placing,
+      'move-text': readonly || !rendered || placing,
+      'clear-style': readonly || (keyedStyle === '[]' && !selection?.invalidStyle && !currentReplacement(run)?.style) || placing,
     };
     for (const [key, button] of controls) button.disabled = locked || Boolean(blocked[key]);
     controls.get('begin-label').setAttribute('aria-pressed', String(placing));
@@ -525,28 +666,48 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
     runList.disabled = locked || !activeTextPage()?.runs.length || placing;
     replacementInput.disabled = locked || readonly || placing;
     fontSelect.disabled = locked || readonly || placing;
+    precisionFields.disabled = locked || readonly || placing;
+    styleInputs.get('color').disabled = !colorEnabled.checked;
+    controls.get('move-text').setAttribute('aria-pressed', String(moveText));
+    const span = selection?.style.start !== undefined
+      ? run.text.slice(selection.style.start, selection.style.end)
+      : null;
+    const savedRanges = selection ? editedSpans(currentReplacement(run)).length : 0;
+    const rangeMessage = !selection ? '' : span
+      ? `Selected “${span.length > 32 ? span.slice(0, 31) + '…' : span}”`
+      : 'Whole run selected.';
+    rangeStatus.textContent = savedRanges > 1 ? `${rangeMessage} ${savedRanges} edited ranges.` : rangeMessage;
     replacementInput.setAttribute('aria-invalid', String(overLimit));
     characterCount.textContent = !selection ? '' : overLimit
       ? `Over the ${MAX_REPLACEMENT_CHARACTERS}-character limit`
       : `${length} / ${MAX_REPLACEMENT_CHARACTERS} characters`;
     characterCount.classList.toggle('pdf-edit-error', overLimit);
     const useFallback = fonts.find((entry) => entry.id === selection?.fontId);
+    const automaticFont = !selection?.fontId && unchanged
+      ? fonts.find(({ id }) => id === selection?.appliedFont)
+      : null;
     fidelity.textContent = !run ? '' : readonly
       ? run.message || 'This text run cannot be safely replaced.'
+      : automaticFont
+        ? `Automatic fallback used ${automaticFont.family} ${automaticFont.style} where needed.`
       : useFallback
-        ? `Uses ${useFallback.family} ${useFallback.style} for missing glyphs and when shaping calls for it. The appearance may change.`
+        ? (selection.style.fontOverride
+          ? `Changes the selected range to ${useFallback.family} ${useFallback.style}.`
+          : `Uses ${useFallback.family} ${useFallback.style} when the original font needs a fallback.`)
         : `Preserves the PDF font${fontDescription(run) ? ` (${fontDescription(run)})` : ''} when it supports the replacement glyphs and shaping.`;
-    syncFitFeedback(run, selection, unchanged, overLimit);
+    syncFitFeedback(run, selection, unchanged, overLimit, styleError);
     if (textLayer) {
       textLayer.hidden = !rendered || placing || locked;
-      for (const hit of textLayer.children) {
+      for (const hit of textLayer.querySelectorAll('[data-pdf-edit-run]')) {
         hit.setAttribute('aria-pressed', String(hit.dataset.pdfEditRun === run?.id));
       }
     }
     stage.classList.toggle('pdf-edit-placing', placing);
+    stage.classList.toggle('pdf-edit-moving', moveText);
     query('[data-pdf-edit-count]').textContent = count ? String(count) : '';
     query('.pdf-edit-position').textContent = index < 0 ? '' : `Page ${index + 1} of ${count}`;
     if (state) renderPageList();
+    tools.sync(state?.pages[index], activeTextPage(), fonts, locked);
   }
 
   function renderPageList() {
@@ -602,6 +763,7 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
       textLayer.hidden = true;
       sheet.append(paper, textLayer);
       stage.append(sheet);
+      tools.attach(sheet, w);
       void renderTextTargets();
       const renderedPage = new MutationObserver(() => {
         if (!alive || request !== previewRequest) return;
@@ -650,10 +812,11 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
       if (!alive) return;
       if (!state) {
         const pages = originalPages(details.count);
-        state = { pages, count: details.count, active: pages[0].source, undo: [], saved: draftKey(pages) };
+        state = { pages, count: details.count, active: pages[0].source, undo: [], redo: [], saved: draftKey(pages) };
         sessions.set(item, state);
       }
       state.textSelections ??= new Map();
+      state.redo ??= [];
       let output = item.pdf;
       let fits;
       if (!isOriginalDraft(state.pages, state.count)) {
@@ -680,7 +843,7 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
   async function applyDraft(draft) {
     const fonts = await collectEditFonts(draft, fontCache);
     if (!alive) throw new Error('The PDF editor was closed.');
-    return client.request('edit', { draft, fonts });
+    return client.request('edit', { draft, fonts, images: referencedImages(draft, state.assets) });
   }
 
   async function loadFonts() {
@@ -695,25 +858,64 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
     }
   }
 
-  async function changePages(next, select, { undo = false, selection = null } = {}) {
+  function addHistory(stack, snapshot) {
+    if (stack.length >= MAX_UNDO) stack.shift();
+    stack.push(snapshot);
+  }
+
+  async function applyReplacementDraft(next, select, selection, replacement) {
+    try {
+      return { pages: next, result: await applyDraft(next) };
+    } catch (error) {
+      if (!alive || error.code !== 'FONT_REQUIRED' || !replacement || selection.fontId) throw error;
+      const font = await resolveFallbackFont({
+        text: error.missing || replacement.text,
+        source: selectedRun(),
+        fonts: fonts.length ? fonts : undefined,
+      });
+      if (!font || !alive) throw error;
+      const retry = setRangeFallback(replacement, selection.style, font.id);
+      const pages = revisePages(state.pages, select, { kind: 'replace-text', replacement: retry });
+      return { pages, result: await applyDraft(pages) };
+    }
+  }
+
+  async function changePages(next, select, { undo = false, redo = false, selection = null, replacement = null } = {}) {
     if (next === state.pages) return;
     busy = true;
     placing = false;
+    moveText = false;
     fittingSelection = selection;
     if (selection) selection.failure = null;
     syncControls();
     announce('Applying edit…');
     try {
-      const { bytes, fits } = await applyDraft(next);
+      const { pages, result: { bytes, fits } } = await applyReplacementDraft(next, select, selection, replacement);
       if (!alive) return;
-      if (undo) state.undo.pop();
-      else {
-        if (state.undo.length >= MAX_UNDO) state.undo.shift();
-        state.undo.push({ pages: state.pages, active: state.active });
+      const previous = { pages: state.pages, active: state.active };
+      if (undo) {
+        state.undo.pop();
+        addHistory(state.redo, previous);
+      } else {
+        if (redo) state.redo.pop();
+        else state.redo.length = 0;
+        addHistory(state.undo, previous);
       }
-      state.pages = next;
+      state.pages = pages;
       state.active = select;
       state.fits = fitResults(fits);
+      if (replacement) {
+        const applied = pages.find((page) => page.source === select)?.replacements?.find(({ id }) => id === replacement.id);
+        const range = selection.style.start === undefined ? null : { start: selection.style.start, end: selection.style.end };
+        const scoped = range ? spanAt(applied, range) : applied;
+        selection.appliedText = applied?.text ?? replacement.original;
+        selection.appliedRun = applied;
+        selection.appliedFont = scoped?.fontId ?? '';
+        selection.appliedFontChoice = selection.fontId;
+        selection.style = { ...(scoped?.style || range) };
+        selection.appliedStyle = styleKey(selection.style);
+        selection.clearAll = false;
+      }
       runListDetails = null;
       startPreview(bytes);
       announce(hasUnsavedPdfEdits(item) ? 'Unsaved edits' : 'Edits match the saved version.');
@@ -736,24 +938,20 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
     }
   }
 
-  function place(x, y) {
-    const label = { text: input.value, size: Number(size.value) || DEFAULT_TEXT_SIZE, x, y };
-    const next = revisePages(state.pages, state.active, { kind: 'label', label });
-    return changePages(next, state.active);
-  }
-
   async function replaceSelectedText() {
     const run = selectedRun();
     if (!run || run.editable === false) return;
     const selection = selectionFor(run);
-    if (replacementLength(selection.text) > MAX_REPLACEMENT_CHARACTERS) return;
+    if (replacementLength(selection.text) > MAX_REPLACEMENT_CHARACTERS || precisionError(run, selection)) return;
     const replacement = { id: run.id, original: run.text, text: selection.text };
-    if (selection.fontId && selection.text !== run.text) replacement.fontId = selection.fontId;
-    const next = revisePages(state.pages, state.active, { kind: 'replace-text', replacement });
+    if (Object.keys(selection.style).length) replacement.style = { ...selection.style };
+    if (selection.fontId && selection.fontId !== ORIGINAL_ONLY) replacement.fontId = selection.fontId;
+    const merged = mergeRangeEdit(replacement, currentReplacement(run));
+    const next = revisePages(state.pages, state.active, { kind: 'replace-text', replacement: merged });
     const active = el.activeElement;
     const restoreFocus = active === replacementInput || active === controls.get('replace-text');
     const { selectionStart, selectionEnd, selectionDirection } = replacementInput;
-    await changePages(next, state.active, { selection });
+    await changePages(next, state.active, { selection, replacement: merged });
     if (alive && restoreFocus && !replacementInput.disabled && [el.body, active].includes(el.activeElement)) {
       replacementInput.focus({ preventScroll: true });
       replacementInput.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
@@ -783,10 +981,61 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
     }
   }
 
+  function beginTextDrag(event) {
+    if (busy || !moveText || placing || event.button !== 0) return;
+    const target = event.target.closest('[data-pdf-edit-run]');
+    const run = selectedRun();
+    if (!target || target.dataset.pdfEditRun !== run?.id) return;
+    const sheet = target.closest('.pdf-edit-sheet').getBoundingClientRect();
+    target.setPointerCapture(event.pointerId);
+    activeDrag = { target, run, sheet, pointer: event.pointerId, x: event.clientX, y: event.clientY };
+    event.preventDefault();
+  }
+
+  function previewTextDrag(event) {
+    if (activeDrag?.pointer !== event.pointerId) return;
+    const { target, x, y } = activeDrag;
+    target.style.transform = `translate(${event.clientX - x}px, ${event.clientY - y}px)`;
+  }
+
+  async function endTextDrag(event) {
+    if (activeDrag?.pointer !== event.pointerId) return;
+    const { target, run, sheet, x, y } = activeDrag;
+    activeDrag = null;
+    target.style.removeProperty('transform');
+    if (event.type === 'pointercancel' || Math.hypot(event.clientX - x, event.clientY - y) < 3) return;
+    draggedRun = run.id;
+    setTimeout(() => { if (draggedRun === run.id) draggedRun = null; }, 0);
+    const active = state.active;
+    const number = state.pages.findIndex((page) => page.source === active) + 1;
+    const request = previewRequest;
+    try {
+      const { dx, dy } = await viewer.pageMoveDelta(number, (event.clientX - x) / sheet.width, (event.clientY - y) / sheet.height);
+      if (!alive || busy || state.active !== active || request !== previewRequest || selectedRun()?.id !== run.id) return;
+      const selection = selectionFor(run);
+      for (const [axis, delta] of [['dx', dx], ['dy', dy]]) {
+        const offset = Math.round(((selection.style[axis] || 0) + delta) * 100) / 100;
+        if (offset) selection.style[axis] = Math.min(10000, Math.max(-10000, offset));
+        else delete selection.style[axis];
+      }
+      renderPrecisionControls(run, selection);
+      syncControls();
+      if (!controls.get('replace-text').disabled) await replaceSelectedText();
+    } catch (error) {
+      if (alive) announce(error.message, true);
+    }
+  }
+
+  function restoreHistory(action) {
+    const previous = state[action].at(-1);
+    if (previous) return changePages(previous.pages, previous.active, { [action]: true });
+  }
+
   const click = async (event) => {
     if (busy || !state) return;
     const target = event.target.closest('[data-pdf-edit-run]');
     if (target && !placing) {
+      if (draggedRun === target.dataset.pdfEditRun) return;
       activateRun(target.dataset.pdfEditRun, true);
       return;
     }
@@ -794,6 +1043,7 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
     if (pageButton) {
       state.active = Number(pageButton.dataset.pdfEditPage);
       placing = false;
+      moveText = false;
       stage.scrollTop = 0;
       void renderPage();
       return;
@@ -801,29 +1051,45 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
     try {
       if (placing && event.target.closest('.pdf-edit-paper canvas')) {
         const bounds = event.target.getBoundingClientRect();
-        await place((event.clientX - bounds.left) / bounds.width, (event.clientY - bounds.top) / bounds.height);
+        await tools.place((event.clientX - bounds.left) / bounds.width, (event.clientY - bounds.top) / bounds.height);
         return;
       }
       const button = event.target.closest('[data-pdf-edit-action]');
       if (!button || button.disabled) return;
       const action = button.dataset.pdfEditAction;
       if (action === 'save') return await savePdf();
-      if (action === 'undo') {
-        const previous = state.undo.at(-1);
-        return await changePages(previous.pages, previous.active, { undo: true });
-      }
+      if (action === 'undo' || action === 'redo') return await restoreHistory(action);
       if (action === 'reset') {
         const first = originalPages(state.count);
         return await changePages(first, state.active);
       }
       if (action === 'begin-label') {
         placing = !placing;
+        moveText = false;
         announce(placing ? 'Click where the text should begin. Press Escape to cancel placement.' : 'Text placement cancelled.');
         syncControls();
         return;
       }
-      if (action === 'center-label') return await place(0.5, 0.5);
+      if (action === 'center-label') return await tools.place(0.5, 0.5);
       if (action === 'replace-text') return await replaceSelectedText();
+      if (action === 'select-range' || action === 'whole-run') return changeTextRange(action === 'select-range');
+      if (action === 'move-text') {
+        moveText = !moveText;
+        announce(moveText ? 'Drag the selected text to move it. Press Escape to cancel.' : 'Text movement cancelled.');
+        syncControls();
+        return;
+      }
+      if (action === 'clear-style') {
+        const run = selectedRun();
+        const selection = selectionFor(run);
+        const { start, end } = selection.style;
+        selection.style = start === undefined ? {} : { start, end };
+        selection.clearAll = start === undefined && Boolean(currentReplacement(run)?.style);
+        renderPrecisionControls(run, selection);
+        updatePrecision();
+        void renderTextTargets();
+        return;
+      }
       const edit = {
         'move-up': { kind: 'move', step: -1 },
         'move-down': { kind: 'move', step: 1 },
@@ -841,10 +1107,15 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
     }
   };
   root.addEventListener('click', click);
+  stage.addEventListener('pointerdown', beginTextDrag);
+  stage.addEventListener('pointermove', previewTextDrag);
+  stage.addEventListener('pointerup', endTextDrag);
+  stage.addEventListener('pointercancel', endTextDrag);
   input.addEventListener('input', syncControls);
   runList.addEventListener('change', () => activateRun(runList.value));
   replacementInput.addEventListener('input', updateTextSelection);
   fontSelect.addEventListener('change', updateTextSelection);
+  precisionFields.addEventListener('input', updatePrecision);
   root.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && !event.isComposing && event.target === replacementInput) {
       event.preventDefault();
@@ -859,6 +1130,20 @@ export function mountPdfEditor(container, { document: item, save, notify = () =>
       announce('Text placement cancelled.');
       syncControls();
       event.stopPropagation();
+    }
+    if (event.key === 'Escape' && moveText) {
+      moveText = false;
+      announce('Text movement cancelled.');
+      syncControls();
+      event.stopPropagation();
+    }
+    const key = event.key.toLowerCase();
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && (key === 'z' || key === 'y')
+        && !event.target.matches('input:not([readonly]), textarea, select, [contenteditable="true"]')) {
+      const action = key === 'y' || event.shiftKey ? 'redo' : 'undo';
+      event.preventDefault();
+      event.stopPropagation();
+      controls.get(action).click();
     }
   });
   void initialize();

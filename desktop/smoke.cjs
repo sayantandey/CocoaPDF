@@ -150,12 +150,43 @@ async function checkRenderer() {
   await waitFor(() => hasInk(editedCanvas()) && editedCanvas().toDataURL() === originalRaster
     && find(editorAction('save'))?.disabled, 'undoing a shaped replacement');
 
+  const mode = (name) => '[data-edit-mode="' + name + '"]';
+  const range = find('[data-pdf-edit-original-range]');
+  range.setSelectionRange(0, 6);
+  choose(editorAction('select-range'));
+  const color = find('[data-pdf-edit-style="color"]');
+  find('[data-pdf-edit-color-enabled]').click();
+  color.value = '#91273c';
+  color.dispatchEvent(new Event('input', { bubbles: true }));
+  choose(editorAction('replace-text'));
+  await waitFor(() => hasInk(editedCanvas()) && editedCanvas().toDataURL() !== originalRaster
+    && !find(editorAction('save'))?.disabled, 'a formatted character range');
+  choose(editorAction('undo'));
+  await waitFor(() => hasInk(editedCanvas()) && editedCanvas().toDataURL() === originalRaster
+    && find(editorAction('save'))?.disabled, 'undoing range formatting');
+
+  choose(mode('draw'));
+  await waitFor(() => !find('[data-panel="draw"]').hidden && !find('.pdf-draw-layer').hidden, 'a drawing surface');
+  choose('[data-tool-action="apply-visual"]');
+  const savedMarkup = () => hasInk(editedCanvas()) && editedCanvas().toDataURL() !== originalRaster
+    && !find(editorAction('save'))?.disabled;
+  await waitFor(savedMarkup, 'a highlight added to the PDF');
+  choose(editorAction('undo'));
+  await waitFor(() => hasInk(editedCanvas()) && editedCanvas().toDataURL() === originalRaster
+    && !find(editorAction('redo'))?.disabled, 'undoing an inserted graphic');
+  choose(editorAction('redo'));
+  await waitFor(savedMarkup, 'redoing an inserted graphic');
+  choose(editorAction('undo'));
+  await waitFor(() => hasInk(editedCanvas()) && editedCanvas().toDataURL() === originalRaster
+    && find(editorAction('save'))?.disabled, 'restoring the original unmarked page');
+  choose(mode('pages'));
   choose(editorAction('rotate-right'));
   await waitFor(() => editedCanvas()?.width > editedCanvas()?.height
     && !find(editorAction('save'))?.disabled, 'a real rotated PDF revision');
   const beforeLabel = editedCanvas().toDataURL();
+  choose(mode('label'));
   const label = find('[data-pdf-edit-label]');
-  label.value = 'Desktop smoke label';
+  label.value = 'Desktop smoke label\nSecond line λ';
   label.dispatchEvent(new Event('input', { bubbles: true }));
   await waitFor(() => find(editorAction('center-label'))?.disabled === false, 'the editor to accept text');
   choose(editorAction('center-label'));
@@ -179,7 +210,7 @@ async function smokeTest(window) {
     if (screenshot.isEmpty()) throw new Error('The native window did not produce a screenshot.');
     await writeFile(imageFile, screenshot.toPNG());
   }
-  console.log('Desktop smoke passed: conversion, review, document tabs, PDF text replacement, font embedding and page editing', versions);
+  console.log('Desktop smoke passed: conversion, tabs, precision text, font matching, drawing, undo, redo and page editing', versions);
 }
 
 module.exports = { smokeTest };

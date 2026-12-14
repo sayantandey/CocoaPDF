@@ -82,6 +82,7 @@ async function inspectFont(size, read) {
   const head = tables.get('head');
   const post = tables.get('post');
   const maxp = tables.get('maxp');
+  const cmap = tables.get('cmap');
   if (os2.length < 64 || name.length < 6 || name.length > 65536 || head.length < 54
       || post.length < 32 || maxp.length < 6) return null;
   const metrics = await read(os2.offset, 64);
@@ -92,7 +93,7 @@ async function inspectFont(size, read) {
   const units = fontHead.readUInt16BE(18);
   if (fontHead.readUInt32BE(12) !== 0x5F0F3CF5 || units < 16 || units > 16384) return null;
   const glyphCount = (await read(maxp.offset, 6)).readUInt16BE(4);
-  if (glyphCount === 0 || tables.get('cmap').length < 4) return null;
+  if (glyphCount === 0 || cmap.length < 4) return null;
   const names = fontNames(await read(name.offset, name.length));
   if (!names?.family) return null;
   const postscript = await read(post.offset, 16);
@@ -100,12 +101,16 @@ async function inspectFont(size, read) {
   const selection = metrics.readUInt16BE(62);
   const weightClass = metrics.readUInt16BE(4);
   return {
-    ...names,
-    ...permissions,
-    weight: weightClass >= 1 && weightClass <= 1000 ? weightClass : (selection & 0x20 ? 700 : 400),
-    italic: Boolean(selection & 0x201 || fontHead.readUInt16BE(44) & 0x02 || postscript.readInt32BE(4)),
-    monospaced: postscript.readUInt32BE(12) !== 0,
-    serif: [1, 2, 3, 4, 5, 7].includes(familyClass) ? true : (familyClass === 8 ? false : null),
+    cmap,
+    glyphCount,
+    metadata: {
+      ...names,
+      ...permissions,
+      weight: weightClass >= 1 && weightClass <= 1000 ? weightClass : (selection & 0x20 ? 700 : 400),
+      italic: Boolean(selection & 0x201 || fontHead.readUInt16BE(44) & 0x02 || postscript.readInt32BE(4)),
+      monospaced: postscript.readUInt32BE(12) !== 0,
+      serif: [1, 2, 3, 4, 5, 7].includes(familyClass) ? true : (familyClass === 8 ? false : null),
+    },
   };
 }
 
