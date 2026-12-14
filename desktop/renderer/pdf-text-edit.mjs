@@ -126,8 +126,8 @@ function pageRuns(lib, page) {
   const runs = [];
   let masked = 0;
   let inText = false;
-  let matrix = identity;
   let line = identity;
+  let lineAdvance = 0;
   let positioned = false;
   let state = { ctm: identity, font: null, size: 0, scale: 1, characterSpace: 0, wordSpace: 0, leading: 0, rise: 0, mode: 0 };
 
@@ -144,7 +144,7 @@ function pageRuns(lib, page) {
 
   function nextLine(x, y) {
     line = translate(line, x, y);
-    matrix = line;
+    lineAdvance = 0;
     positioned = true;
   }
 
@@ -173,15 +173,15 @@ function pageRuns(lib, page) {
     const content = standaloneText(decoded) ? decoded : sourceScriptText(decoded);
     if (runs.length < MAX_RUNS && !masked && positioned && state.mode >= 0 && state.mode <= 2
         && content?.trim() && [...content].length <= MAX_REPLACEMENT_CHARACTERS && text.advance > 0) {
-      const bounds = boundsFor(page, matrix, codec, text, state);
+      const bounds = boundsFor(page, translate(line, lineAdvance, 0), codec, text, state);
       if (bounds) {
         const details = { id: `${stream}:${instruction.start}`, text: content, fontName: codec.fullName,
           fontFamily: codec.family, fontStyle: codec.style, fontWeight: codec.weight, fontItalic: codec.italic,
           bounds, editable: true };
-        runs.push({ ...text, codec, state, stream, prefix, instruction, details });
+        runs.push({ ...text, codec, state, stream, prefix, instruction, details, lineAdvance });
       }
     }
-    matrix = translate(matrix, text.advance * state.size * state.scale / 1000, 0);
+    lineAdvance += text.advance * state.size * state.scale / 1000;
   }
 
   for (const [stream, { bytes }] of streams.entries()) {
@@ -203,7 +203,7 @@ function pageRuns(lib, page) {
           if (!(gs instanceof lib.PDFDict) || gs.has(lib.PDFName.of('Font'))) state = { ...state, font: null };
           break;
         }
-        case 'BT': inText = true; matrix = identity; line = identity; positioned = true; break;
+        case 'BT': inText = true; line = identity; lineAdvance = 0; positioned = true; break;
         case 'ET': inText = false; break;
         case 'Tf': setFont(args[0], args[1]?.kind === 'number' ? args[1].value : undefined); break;
         case 'Tc': state = { ...state, characterSpace: values(1)[0] }; break;
@@ -212,7 +212,7 @@ function pageRuns(lib, page) {
         case 'Tr': state = { ...state, mode: values(1)[0] }; break;
         case 'Ts': state = { ...state, rise: values(1)[0] }; break;
         case 'TL': state = { ...state, leading: values(1)[0] }; break;
-        case 'Tm': matrix = values(6); line = matrix; positioned = true; break;
+        case 'Tm': line = values(6); lineAdvance = 0; positioned = true; break;
         case 'Td': nextLine(...values(2)); break;
         case 'TD': {
           const [x, y] = values(2);
@@ -523,24 +523,33 @@ async function shapedOperators(run, { first, last, middle }, fontId, pageFont, s
   const extent = Math.max(shaped.advance, shaped.inkRight) - shaped.inkLeft;
   const { scaleX, scaleY } = fitScales(extent, available, verticalLimit);
   const offset = Math.max(descent - shaped.descent * scaleY, Math.min(0, ascent - shaped.ascent * scaleY));
-  const rise = state.rise + offset * state.size / 1000;
+  const shift = offset * state.size / 1000;
   const start = left - shaped.inkLeft * scaleX;
   const size = state.size * scaleY;
-  const lines = [prefix, showAtOriginalPositions(glyphs.slice(0, first), 0, start, codec.codeSize)];
+  const lines = [prefix, showAtOriginalPositions(glyphs.slice(0, first), 0, shift ? left : start, codec.codeSize)];
+  // Font metrics can force a baseline adjustment. Text rise (Ts) would mark
+  // the entire word as a superscript or subscript on conversion. Move the
+  // line temporarily instead. Td resets the cursor to the line origin, so
+  // include all prior text advances, even those in other fonts and sizes.
+  const lineOrigin = -run.lineAdvance * 1000 / (state.size * state.scale);
+  if (shift) {
+    lines.push('0 ' + pdfNumber(shift) + ' Td');
+    lines.push(showAtOriginalPositions([], lineOrigin, start, codec.codeSize));
+  }
   // Shaping supplies its own advances and mark offsets. Restore every text
   // state parameter before compensating for the cursor at the end of the run.
   if (state.characterSpace) lines.push('0 Tc');
   if (state.wordSpace) lines.push('0 Tw');
-  if (offset) lines.push(pdfNumber(rise) + ' Ts');
   if (scaleX !== scaleY) lines.push(pdfNumber(state.scale * scaleX / scaleY * 100) + ' Tz');
   lines.push(pageFont(shaped.font) + ' ' + pdfNumber(size) + ' Tf');
-  lines.push(shaped.operators({ size, rise }));
+  lines.push(shaped.operators({ size, rise: state.rise }));
   lines.push('/' + state.font.name + ' ' + pdfNumber(state.size) + ' Tf');
   if (state.characterSpace) lines.push(pdfNumber(state.characterSpace) + ' Tc');
   if (state.wordSpace) lines.push(pdfNumber(state.wordSpace) + ' Tw');
-  if (offset) lines.push(pdfNumber(state.rise) + ' Ts');
   if (scaleX !== scaleY) lines.push(pdfNumber(state.scale * 100) + ' Tz');
-  lines.push(showAtOriginalPositions(glyphs.slice(last), start + shaped.advance * scaleX, advance, codec.codeSize));
+  if (shift) lines.push('0 ' + pdfNumber(-shift) + ' Td');
+  const cursor = shift ? lineOrigin : start + shaped.advance * scaleX;
+  lines.push(showAtOriginalPositions(glyphs.slice(last), cursor, advance, codec.codeSize));
   return { output: '\n' + lines.filter(Boolean).join('\n') + '\n', scaleX, scaleY, shaped: true };
 }
 

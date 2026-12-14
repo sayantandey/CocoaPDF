@@ -1069,6 +1069,24 @@ class TableGraphTests(unittest.TestCase):
 
 
 class TaggedReconciliationIntegrationTests(unittest.TestCase):
+    def test_fitted_actual_text_phrase_keeps_its_baseline_and_explicit_rise(self) -> None:
+        def render(text: str, rise: int = 0) -> str:
+            actual = (b"\xfe\xff" + text.encode("utf-16be")).hex().encode("ascii")
+            stream = (
+                b"BT /F1 14 Tf 25 610 Td (Start of test ) Tj "
+                b"/F1 11 Tf 1 0 0 1 105 608 Tm " + str(rise).encode("ascii") + b" Ts "
+                b"/Span << /ActualText <" + actual + b"> >> BDC (editable) Tj EMC "
+                b"0 Ts /F1 14 Tf 1 0 0 1 150 610 Tm ( remainder of this line) Tj ET"
+            )
+            return convert(make_pdf([stream])).markdown.strip()
+
+        for phrase in ("नमस्ते दुनिया", "مرحبا بالعالم"):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(render(phrase), f"Start of test {phrase} remainder of this line")
+                self.assertIn(f"<sup>{phrase}</sup>", render(phrase, 2))
+                self.assertIn(f"<sub>{phrase}</sub>", render(phrase, -2))
+        self.assertIn("<sub>2</sub>", render("2"))
+
     @staticmethod
     def _tagged_paragraph_pdf(
         groups,

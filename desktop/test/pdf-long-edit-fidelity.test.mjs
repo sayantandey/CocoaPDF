@@ -189,3 +189,51 @@ test('shaping a word inside a Latin run keeps the surrounding words pixel-identi
     assertLocalizedRasterEdit(before, after, bounds);
   }
 });
+
+test('shifting a shaped baseline restores both the earlier text advance and the next line origin', async () => {
+  const doc = await lib.PDFDocument.create();
+  const page = doc.addPage([440, 260]);
+  const font = await doc.embedFont(lib.StandardFonts.Helvetica);
+  const prefix = 'Prefix marker';
+  const original = 'Roomy edit box';
+  const suffix = 'Suffix marker';
+  const nextLine = 'Next line marker';
+  const show = (text) => lib.showText(font.encodeText(text));
+  const gapBefore = (text) => lib.PDFOperator.of('TJ', [doc.context.obj([-1800, font.encodeText(text)])]);
+  page.node.setFontDictionary(name('BodyFont'), font.ref);
+  page.pushOperators(
+    lib.beginText(),
+    lib.setTextMatrix(1, 0, 0, 1, line.x, line.y),
+    lib.PDFOperator.of('TL', [lib.PDFNumber.of(26)]),
+    lib.setFontAndSize('BodyFont', 12),
+    show(prefix),
+    lib.PDFOperator.of('TJ', [doc.context.obj([-2100])]),
+    lib.setFontAndSize('BodyFont', line.size),
+    show(original),
+    gapBefore(suffix),
+    lib.nextLine(),
+    show(nextLine),
+    lib.endText(),
+  );
+  const bytes = await doc.save();
+  const { runs } = await inspectEditablePageText(lib, bytes, 1);
+  const run = runs.find(({ text }) => text === original);
+  assert.ok(run?.bounds);
+  const text = 'नमस्ते दुनिया';
+  const fontId = 'test-noto-indic';
+  const draft = revisePages(originalPages(1), 1, {
+    kind: 'replace-text',
+    replacement: { id: run.id, original, text, fontId },
+  });
+  const fonts = new Map([[fontId, { bytes: await fontFile('NotoSansDevanagari-Regular') }]]);
+  const [before] = await snapshots(bytes);
+  const [after] = await snapshots(await writeEditedPdf(lib, bytes, draft, { fontkit, fonts }));
+  const shaped = textItem(after, text);
+  assert.ok(Math.abs(shaped.transform[5] - textItem(before, original).transform[5]) > .1,
+    'the chosen script and source sizes must exercise a nonzero baseline shift');
+  for (const neighbor of [prefix, suffix, nextLine]) assertSameTextPlacement(before, after, neighbor);
+  const [left, bottom, right, top] = run.bounds;
+  assertLocalizedRasterEdit(before, after, viewportBounds(before.viewport, [
+    left - 2, bottom - 2, right + 2, top + 2,
+  ]));
+});
