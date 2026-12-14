@@ -123,6 +123,31 @@
 .pdf-edit-fit[data-fit-state="refused"] { border-color: var(--red); color: var(--red); }
 .pdf-edit-character-count:empty,
 .pdf-edit-fit:empty { display: none; }
+.pdf-edit-precision {
+  margin-top: 11px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.pdf-edit-precision summary { cursor: pointer; font-size: 12px; font-weight: 600; }
+.pdf-edit-precision fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.pdf-edit-precision-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 8px;
+}
+.pdf-edit-precision-fields .pdf-edit-field { margin: 5px 0; font-size: 11.5px; }
+.pdf-edit-precision .btn { margin-top: 4px; }
+.pdf-edit-precision .pdf-edit-buttons { margin-top: 4px; }
+.pdf-edit-color {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 7px 0;
+  font-size: 11.5px;
+}
+.pdf-edit-color input[type="color"] { margin-left: auto; width: 34px; height: 24px; padding: 1px; }
+.pdf-edit-color input[type="color"]:disabled { opacity: .5; }
+.pdf-edit-override { font-size: 11.5px; }
 
 .pdf-edit-preview {
   min-width: 0;
@@ -189,6 +214,18 @@
 .pdf-edit-target[aria-pressed="true"] {
   border-color: #8a4f32;
   background: rgb(138 79 50 / 14%);
+}
+.pdf-edit-moving .pdf-edit-target[aria-pressed="true"] {
+  cursor: move;
+  touch-action: none;
+  z-index: 2;
+}
+.pdf-edit-range-marker {
+  position: absolute;
+  pointer-events: none;
+  border: 1px solid #2e6ae6;
+  border-radius: 2px;
+  background: rgb(46 106 230 / 18%);
 }
 
 .pdf-edit-details {

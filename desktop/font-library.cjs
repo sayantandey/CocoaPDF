@@ -11,6 +11,11 @@ const bundledHashes = require('./fonts/manifest.json');
 const readFlags = constants.O_RDONLY | (process.platform === 'win32' ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK);
 const fontExtension = /\.(ttf|otf)$/i;
 const fontID = /^(bundled|system):[a-f0-9-]{36}$/;
+const maxCatalogEntries = 1024;
+const maxCoveragePoints = 1024;
+const maxCmapBytes = 1024 * 1024;
+// Keep the same Unicode subtable preference as the Fontkit PDF writer.
+const unicodeEncodings = [[3, 10], [0, 6], [0, 4], [3, 1], [0, 3], [0, 2], [0, 1], [0, 0]];
 
 function systemFontRoots() {
   const home = os.homedir();
@@ -101,6 +106,27 @@ function inspectBytes(bytes) {
   return inspectFont(bytes.length, (offset, length) => bytes.subarray(offset, offset + length));
 }
 
+async function coversFont(entry, points, readCmapMappings) {
+  if (entry.cmap.length > maxCmapBytes) return false;
+  const loaded = await withFont(entry.root, entry.file, entry.fingerprint, async (_size, read) => {
+    const bytes = await read(entry.cmap.offset, entry.cmap.length);
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const mappings = readCmapMappings(view, 0, bytes.length);
+    if (!mappings) return false;
+    for (const [platform, encoding] of unicodeEncodings) {
+      const match = mappings.find((map) => map.platform === platform && map.encoding === encoding);
+      if (!match) continue;
+      if (!match.glyphAt) return false;
+      return points.every((point) => {
+        const glyph = match.glyphAt(point);
+        return glyph > 0 && glyph < entry.glyphCount;
+      });
+    }
+    return false;
+  });
+  return loaded?.result === true;
+}
+
 function createFontLibrary({ bundledDirectory, roots = systemFontRoots() } = {}) {
   let pending;
   let readers = 0;
@@ -118,7 +144,9 @@ function createFontLibrary({ bundledDirectory, roots = systemFontRoots() } = {})
       seen.add(loaded.resolved);
       const id = source + ':' + randomUUID();
       entries.set(id, {
-        metadata: { ...loaded.result, id, source },
+        metadata: { ...loaded.result.metadata, id, source },
+        cmap: loaded.result.cmap,
+        glyphCount: loaded.result.glyphCount,
         file: loaded.resolved,
         fingerprint: loaded.fingerprint,
         root,
@@ -139,13 +167,13 @@ function createFontLibrary({ bundledDirectory, roots = systemFontRoots() } = {})
       if (!root) continue;
       const batch = [];
       for await (const file of scanFonts(root, budget)) {
-        if (budget.files === 0 || entries.size + batch.length >= 1024) break;
+        if (budget.files === 0 || entries.size + batch.length >= maxCatalogEntries) break;
         budget.files -= 1;
         batch.push(add(root, file, 'system'));
         if (batch.length === 8) await Promise.all(batch.splice(0));
       }
       await Promise.all(batch);
-      if (budget.files === 0 || entries.size >= 1024) break;
+      if (budget.files === 0 || entries.size >= maxCatalogEntries) break;
     }
     return entries;
   }
@@ -158,6 +186,34 @@ function createFontLibrary({ bundledDirectory, roots = systemFontRoots() } = {})
           || a.source.localeCompare(b.source, 'en')
       ));
     },
+    async findCoveringFont(ids, text) {
+      if (!Array.isArray(ids) || ids.length > maxCatalogEntries
+          || ids.some((id) => typeof id !== 'string' || !fontID.test(id))
+          || typeof text !== 'string' || text.length > maxCoveragePoints * 2
+          || !text.isWellFormed() || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(text)) {
+        throw new Error('Invalid Desktop font coverage request.');
+      }
+      const codePoints = [...text];
+      if (codePoints.length > maxCoveragePoints) throw new Error('Invalid Desktop font coverage request.');
+      if (!ids.length || !codePoints.length) return null;
+      const points = [...new Set(codePoints.map((point) => point.codePointAt(0)))];
+      const entries = await (pending ||= scan());
+      const candidates = [...new Set(ids)].map((id) => entries.get(id)).filter(Boolean);
+      if (readers >= 2) throw new Error('Wait for the current font to load.');
+      readers += 1;
+      try {
+        const { readCmapMappings } = await import('./renderer/pdf-font-cmap.mjs');
+        for (let index = 0; index < candidates.length; index += 4) {
+          const batch = candidates.slice(index, index + 4);
+          const coverage = await Promise.all(batch.map((entry) => coversFont(entry, points, readCmapMappings)));
+          const match = coverage.indexOf(true);
+          if (match !== -1) return batch[match].metadata.id;
+        }
+        return null;
+      } finally {
+        readers -= 1;
+      }
+    },
     async readFont(id) {
       if (typeof id !== 'string' || !fontID.test(id)) throw new Error('Unknown Desktop font.');
       const entries = await (pending ||= scan());
@@ -169,8 +225,8 @@ function createFontLibrary({ bundledDirectory, roots = systemFontRoots() } = {})
         const loaded = await withFont(entry.root, entry.file, entry.fingerprint, async (size, read) => {
           const bytes = await read(0, size);
           if (entry.digest && digestOf(bytes) !== entry.digest) return null;
-          const metadata = await inspectBytes(bytes);
-          return metadata ? { ...metadata, bytes: new Uint8Array(bytes) } : null;
+          const parsed = await inspectBytes(bytes);
+          return parsed ? { ...parsed.metadata, bytes: new Uint8Array(bytes) } : null;
         });
         if (!loaded) throw new Error('The selected font changed or no longer permits embedding. Choose another font.');
         return { ...loaded.result, id, source: entry.metadata.source };

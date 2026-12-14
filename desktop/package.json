@@ -1,6 +1,6 @@
 {
   "name": "cocoapdf-desktop",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "private": true,
   "description": "Local PDF conversion and evidence review",
   "author": "Sayantan Dey",

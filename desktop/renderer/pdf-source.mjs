@@ -97,6 +97,17 @@ export class PdfSource {
     });
   }
 
+  async pageMoveDelta(number, normalizedDx, normalizedDy) {
+    const pdf = await this.#document();
+    const viewport = pageViewport(await pdf.getPage(number));
+    const [x, y] = viewport.convertToPdfPoint(0, 0);
+    const [toX, toY] = viewport.convertToPdfPoint(
+      normalizedDx * viewport.width,
+      normalizedDy * viewport.height,
+    );
+    return { dx: toX - x, dy: toY - y };
+  }
+
   observe(root, entries) {
     if (this.#destroyed) return () => {};
     const records = new Map(Array.from(entries, (entry) => [

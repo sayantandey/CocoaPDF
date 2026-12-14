@@ -152,6 +152,10 @@ function registerBridge() {
     guardSender(event);
     return fonts.readFont(id);
   });
+  ipcMain.handle('desktop:font-coverage', (event, ids, text) => {
+    guardSender(event);
+    return fonts.findCoveringFont(ids, text);
+  });
   ipcMain.handle('desktop:copy', (event, text) => {
     guardSender(event);
     if (typeof text !== 'string' || text.length > 16 * 1024 * 1024) {
